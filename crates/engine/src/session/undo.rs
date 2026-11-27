@@ -143,6 +143,7 @@ impl Session {
             ds.page = e.page;
         }
         ds.clean_selection();
+        crate::motion::repose(ds);
         ds.revision += 1;
         let (uid, doc) = (ds.uid, ds.doc.clone());
         if self.clipboard.source_doc == uid {
@@ -184,6 +185,7 @@ impl Session {
             ds.page = e.page;
         }
         ds.clean_selection();
+        crate::motion::repose(ds);
         ds.revision += 1;
         Ok(true)
     }

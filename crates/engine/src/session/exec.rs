@@ -260,6 +260,13 @@ impl Session {
     /// undo step called `label` (`None`: not undoable). On a live session's document the edit is
     /// synced and the step is the user's own ([`live`]); otherwise it is a snapshot of `before`.
     pub(crate) fn record(&mut self, uid: u64, label: Option<&str>, before: Arc<Document>, selection: Vec<NodeId>, page: NodeId) {
+        // An edit is recorded on the timeline at the playhead (only undoable edits: seeking poses
+        // the layers without being one).
+        if label.is_some()
+            && let Some(ds) = self.docs.iter_mut().find(|d| d.uid == uid)
+        {
+            crate::motion::record(ds, &before);
+        }
         if self.live_doc(uid) {
             return self.live_edit(uid, label);
         }

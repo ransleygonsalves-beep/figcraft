@@ -23,6 +23,7 @@ pub mod fonts;
 pub mod guard;
 pub mod keymap;
 pub mod measure;
+pub mod motion;
 pub mod proto_run;
 mod selection;
 mod sharing;
@@ -446,6 +447,8 @@ mod masks_behaviour_tests;
 mod measure_tests;
 #[cfg(test)]
 mod menu_gaps_tests;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod move_shortcut_tests;
 #[cfg(test)]
