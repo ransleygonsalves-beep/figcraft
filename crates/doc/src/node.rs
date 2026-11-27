@@ -571,6 +571,12 @@ pub struct Node {
     /// On a board: what this object is (a sticky note, a connector, a stamp…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<crate::BoardItem>,
+    /// Motion: the keyframes of the properties this layer animates (see [`crate::motion`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<crate::motion::Track>,
+    /// A top-level frame's timeline, once a layer in it animates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<crate::motion::Timeline>,
 }
 
 pub(crate) fn yes() -> bool {
@@ -754,6 +760,8 @@ impl Node {
             dev_resources: Vec::new(),
             measurements: Vec::new(),
             board: None,
+            motion: Vec::new(),
+            timeline: None,
         }
     }
 

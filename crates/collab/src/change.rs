@@ -183,6 +183,8 @@ node_props! {
     DevResources => dev_resources,
     Measurements => measurements,
     Board => board,
+    Motion => motion,
+    Timeline => timeline,
 }
 
 /// A document-level property. Lists of entries with ids (styles, comments, variable collections,

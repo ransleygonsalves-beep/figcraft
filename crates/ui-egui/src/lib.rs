@@ -384,6 +384,7 @@ pub use panels::scale_panel;
 pub use panels::section_panel;
 pub use panels::selection_colors;
 pub use panels::shortcuts_panel;
+pub use panels::timeline;
 pub use panels::typography;
 pub use panels::variable_ui;
 pub use panels::vector_panel;
@@ -631,6 +632,8 @@ pub struct UiState {
     pub find: Option<(String, String)>,
     /// The Rename layers dialog (several layers), while open.
     pub batch_rename: Option<dialogs::BatchRenameUi>,
+    /// The timeline under the canvas: playing, the picked keyframe.
+    pub timeline: timeline::TimelineUi,
     pub left_collapsed: bool,
     /// The side panel open in a narrow window (a phone), where only one shows at a time.
     pub mobile_panel: Option<MobilePanel>,
@@ -801,6 +804,7 @@ impl Default for UiState {
             zoom_menu: false,
             find: None,
             batch_rename: None,
+            timeline: timeline::TimelineUi::default(),
             left_collapsed: false,
             mobile_panel: None,
             narrow: false,
