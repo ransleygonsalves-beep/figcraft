@@ -75,6 +75,10 @@
 >   GIFs as an MP4 (Cisco's H.264 codec, downloaded once).
 > - **One PDF from several frames**: exporting several frames as PDF asks whether you want one
 >   PDF (a page per frame, in reading order) or a file each.
+> - **Motion**: animate layers over time on a frame (View ▸ Panels ▸ Timeline). Move the playhead
+>   and change a layer, and it animates from where it was: position, size, rotation, opacity,
+>   corner radius and fill colour, with the prototype easings and springs. Play, repeat, and edit
+>   keyframes on the timeline.
 >
 > **Get the app:** the [Releases](https://github.com/ransleygonsalves-beep/figcraft/releases) page
 > has Windows (`.msi`, portable `.zip`) and macOS (`.dmg`) builds, the browser build

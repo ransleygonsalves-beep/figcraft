@@ -98,6 +98,8 @@ pub struct DocState {
     /// The document under a live text preview (a hovered font family or style, text style or
     /// font instance, a dragged axis slider): `doc` shows the preview until [`textpreview::end`] puts this back.
     pub text_preview: Option<Arc<Document>>,
+    /// The timeline open on a frame, and its playhead (see [`crate::motion`]; not saved).
+    pub motion: Option<crate::motion::MotionView>,
     /// The document as of the last version saved or restored (none yet): autosaves, restores and
     /// merges only add a checkpoint for changes since.
     checkpoint: Option<Arc<Document>>,
@@ -185,6 +187,7 @@ impl DocState {
             versions_changed: false,
             preview: None,
             text_preview: None,
+            motion: None,
             focus: None,
             guide: None,
             rotation_origin: None,

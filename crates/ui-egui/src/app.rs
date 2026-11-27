@@ -381,6 +381,16 @@ impl FigApp {
                     right::right_panel(self, ui)
                 });
         }
+        // The timeline, under the canvas while a frame's motion is open.
+        if !hidden && mobile.is_none() && self.session.ds().is_ok_and(|d| d.motion.is_some()) {
+            egui::Panel::bottom("timeline")
+                .resizable(false)
+                .exact_size(crate::timeline::HEIGHT)
+                .frame(egui::Frame::NONE.fill(t.panel))
+                .show(ui, |ui| crate::timeline::show(self, ui));
+        } else {
+            self.ui.timeline.playing = None;
+        }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             let worker = self.worker.take();
             let mut worker = worker.unwrap_or_else(|| render_worker::Worker::new(ctx.clone()));
