@@ -79,6 +79,7 @@ impl Replica {
     /// [`from_snapshot`](Self::from_snapshot), and how many image entries it left out: a
     /// snapshot saved before the image checks may hold one they refuse, and opens without it.
     pub(crate) fn from_snapshot_leaving_out(mut changes: Vec<Change>) -> Result<(Replica, usize), Error> {
+        let _reading = crate::heap::reading();
         let mut r = Replica { doc: Document::without_pages(""), positions: Positions::new() };
         let left_out = r.apply_kept(&mut changes, Change::is_image)?;
         if r.doc.pages.is_empty() {
@@ -194,6 +195,9 @@ impl Replica {
         let (mut relist, mut relist_all) = (BTreeSet::new(), false);
         let mut index = docprops::Index::default();
         for c in changes {
+            // While a snapshot is applied, on the web the heap grows in large steps instead of
+            // page by page ([`crate::heap`]); a live batch doesn't reserve anything.
+            crate::heap::keep_ahead();
             match self.apply_one(c, &mut out, &mut index) {
                 Ok(Relist::No) => {}
                 Ok(Relist::Page(p)) => {
