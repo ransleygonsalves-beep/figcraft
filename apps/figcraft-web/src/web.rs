@@ -146,18 +146,23 @@ fn guard_text_input(document: &web_sys::Document) {
         let _ = input.set_attribute(name, value);
     }
     let target = input.clone();
-    let on_input = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+    let on_input = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
         if event.is_instance_of::<web_sys::InputEvent>() {
             return;
         }
         // Before eframe's own listener (this one captures): it never sees the plain event.
         event.stop_immediate_propagation();
-        let init = web_sys::InputEventInit::new();
-        init.set_input_type("insertReplacementText");
-        init.set_bubbles(true);
-        if let Ok(replaced) = web_sys::InputEvent::new_with_event_init_dict("input", &init) {
-            let _ = target.dispatch_event(&replaced);
-        }
+        // Sent once this event is over, not from inside this listener, which the new event
+        // would otherwise call again while it is still running.
+        let target = target.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let init = web_sys::InputEventInit::new();
+            init.set_input_type("insertReplacementText");
+            init.set_bubbles(true);
+            if let Ok(replaced) = web_sys::InputEvent::new_with_event_init_dict("input", &init) {
+                let _ = target.dispatch_event(&replaced);
+            }
+        });
     });
     let options = web_sys::AddEventListenerOptions::new();
     options.set_capture(true);
