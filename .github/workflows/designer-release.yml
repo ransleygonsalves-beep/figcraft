@@ -175,6 +175,10 @@ jobs:
   server:
     needs: version
     runs-on: ubuntu-latest
+    # Built on Debian 12 (as packaging/server/Dockerfile does), so the binary needs at most Debian
+    # 12's glibc (2.36) and runs there and on distroless cc-debian12; built on the runner's own
+    # Ubuntu it needed that release's newer glibc. Hosts with an older glibc still can't run it.
+    container: rust:1-bookworm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +190,11 @@ jobs:
           rustup default stable
       - name: Build the server for Linux
         run: bash packaging/server/package.sh
+      - name: Check it needs no glibc newer than Debian 12's
+        run: |
+          need=$(objdump -T target/release/figcraft-server | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc symbol: $need"
+          dpkg --compare-versions "${need#GLIBC_}" le 2.36
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server
