@@ -202,6 +202,13 @@ pub trait Backend: Send + 'static {
         None
     }
 
+    /// What a join made with the account `user`'s session `session` may do in `file` now: the
+    /// account's level ([`Self::account_access`]), limited to the session's own (an agent token's)
+    /// when it has one, or `None` when it may no longer open it.
+    fn session_access(&mut self, user: u64, _session: Option<&str>, file: &str) -> Option<Access> {
+        self.account_access(user, file)
+    }
+
     /// What everyone is told when the hub stops.
     fn closing(&self) -> Closing;
 }
