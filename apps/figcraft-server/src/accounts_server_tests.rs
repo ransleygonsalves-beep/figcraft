@@ -424,38 +424,57 @@ fn raised_access_reaches_an_open_session_without_rejoining() {
     server.stop();
 }
 
-/// The counting itself: a right password clears an account's count, an address is locked only
-/// after many wrong passwords across accounts, and accounts are counted apart.
+/// The counting itself: wrong passwords lock an account at the address they came from, not
+/// elsewhere (so nobody can lock someone else out from another address); a right password clears
+/// the count; an address is locked after many wrong passwords across accounts; guessing spread over
+/// many addresses locks the account everywhere; lockouts end and a reset clears them.
 #[test]
-fn password_strikes_count_per_account_and_per_address() {
-    use crate::abuse::{Abuse, AbuseConfig, WRONG_PASSWORDS, WRONG_PASSWORDS_PER_ADDRESS};
+fn password_strikes_count_per_account_address_and_overall() {
+    use crate::abuse::{Abuse, AbuseConfig, WRONG_PASSWORDS, WRONG_PASSWORDS_PER_ACCOUNT, WRONG_PASSWORDS_PER_ADDRESS};
     let cfg = AbuseConfig { open: false, connects_per_minute: 30, publishes_per_hour: 10, messages_per_second: 200 };
     let mut abuse = Abuse::new(cfg);
-    let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let ip = |s: &str| -> std::net::IpAddr { s.parse().unwrap() };
+    let (office, attacker, home) = (ip("203.0.113.7"), ip("198.51.100.9"), ip("192.0.2.44"));
     let now = std::time::Instant::now();
     // One short of the lockout, then the right password: the count starts again.
     for _ in 1..WRONG_PASSWORDS {
-        abuse.password_tried(ip, "dee@example.com", false, now);
+        abuse.password_tried(office, "dee@example.com", false, now);
     }
-    abuse.password_tried(ip, "dee@example.com", true, now);
+    abuse.password_tried(office, "dee@example.com", true, now);
     for _ in 1..WRONG_PASSWORDS {
-        abuse.password_tried(ip, "dee@example.com", false, now);
+        abuse.password_tried(office, "dee@example.com", false, now);
     }
-    assert!(abuse.account_locked("dee@example.com", now).is_none(), "a right password clears the count");
-    abuse.password_tried(ip, "dee@example.com", false, now);
-    assert!(abuse.account_locked("dee@example.com", now).is_some(), "the limit locks the account");
-    assert!(abuse.account_locked("ada@example.com", now).is_none(), "other accounts aren't locked");
+    assert!(abuse.account_locked("dee@example.com", office, now).is_none(), "a right password clears the count");
+    // An attacker elsewhere locks Dee out only from the attacker's address.
+    for _ in 0..WRONG_PASSWORDS {
+        abuse.password_tried(attacker, "dee@example.com", false, now);
+    }
+    assert!(abuse.account_locked("dee@example.com", attacker, now).is_some(), "locked where the guesses came from");
+    assert!(abuse.account_locked("dee@example.com", office, now).is_none(), "Dee still signs in at the office");
+    assert!(abuse.account_locked("ada@example.com", attacker, now).is_none(), "other accounts aren't locked");
     // The address: many accounts' wrong passwords, short of its own limit, don't lock it ...
-    let other: std::net::IpAddr = "198.51.100.9".parse().unwrap();
+    let sprayer = ip("198.51.100.200");
     for i in 1..WRONG_PASSWORDS_PER_ADDRESS {
-        abuse.password_tried(other, &format!("guess{i}@example.com"), false, now);
+        abuse.password_tried(sprayer, &format!("guess{i}@example.com"), false, now);
     }
-    assert!(abuse.password_address_locked(other, now).is_none());
-    // ... and the limit does, without touching the first address.
-    abuse.password_tried(other, "one-more@example.com", false, now);
-    assert!(abuse.password_address_locked(other, now).is_some());
-    assert!(abuse.password_address_locked(ip, now).is_none());
-    // A lockout ends.
+    assert!(abuse.password_address_locked(sprayer, now).is_none());
+    // ... and the limit does, without touching other addresses.
+    abuse.password_tried(sprayer, "one-more@example.com", false, now);
+    assert!(abuse.password_address_locked(sprayer, now).is_some());
+    assert!(abuse.password_address_locked(office, now).is_none());
+    // Guessing one account from many addresses, a few each, locks it everywhere.
+    let per = WRONG_PASSWORDS - 1;
+    for n in 0..WRONG_PASSWORDS_PER_ACCOUNT.div_ceil(per) {
+        let [.., c, d] = n.to_be_bytes();
+        let from = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 1, c, d));
+        for _ in 0..per {
+            abuse.password_tried(from, "ada@example.com", false, now);
+        }
+    }
+    assert!(abuse.account_locked("ada@example.com", home, now).is_some(), "spread guessing locks the account everywhere");
+    // Lockouts end, and a reset clears an account's at once.
     let later = now + crate::abuse::PASSWORD_LOCKOUT + Duration::from_secs(1);
-    assert!(abuse.account_locked("dee@example.com", later).is_none() && abuse.password_address_locked(other, later).is_none());
+    assert!(abuse.account_locked("dee@example.com", attacker, later).is_none() && abuse.password_address_locked(sprayer, later).is_none());
+    abuse.forgive_account("ada@example.com");
+    assert!(abuse.account_locked("ada@example.com", home, now).is_none(), "a reset ends the lockout");
 }

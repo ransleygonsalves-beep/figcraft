@@ -115,10 +115,12 @@ impl Store {
         self.manages(user, file)
     }
 
-    /// Run a password check for `email` from `ip`: too many wrong ones for that account lock the
-    /// account for a while, and many more from one address lock the address (see
-    /// [`crate::abuse::WRONG_PASSWORDS`]), so people sharing an office address don't lock each
-    /// other out. A locked account is refused even with the right password.
+    /// Run a password check for `email` from `ip`: too many wrong ones for that account from that
+    /// address lock the account there for a while (elsewhere it still signs in), many more from one
+    /// address lock the address, and very many from everywhere lock the account everywhere (see
+    /// [`crate::abuse::WRONG_PASSWORDS`]). People sharing an office address don't lock each other
+    /// out, and nobody can lock someone else out from another address. A locked account is refused
+    /// even with the right password.
     pub fn guessed_password<T>(
         &mut self,
         ip: std::net::IpAddr,
@@ -128,7 +130,7 @@ impl Store {
         let now = std::time::Instant::now();
         let account = email.trim().to_lowercase();
         let minutes = |left: std::time::Duration| left.as_secs() / 60 + 1;
-        if let Some(left) = self.abuse.account_locked(&account, now) {
+        if let Some(left) = self.abuse.account_locked(&account, ip, now) {
             return Err(format!("too many wrong passwords for this account: try again in {} minutes, or ask your admin to reset it", minutes(left)));
         }
         if let Some(left) = self.abuse.password_address_locked(ip, now) {
