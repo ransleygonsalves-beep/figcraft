@@ -771,10 +771,19 @@ pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hi
 /// what Enter does). As tall as a button and drawn like [`text_field`], so the two line up in a
 /// row. Returns the editor's response (name it for screen readers with `a11y::text`).
 pub fn text_input(ui: &mut Ui, id: Id, text: &mut String, width: f32, hint: &str) -> Response {
+    input(ui, id, text, width, hint, false)
+}
+
+/// [`text_input`] that shows dots: a password typed in place.
+pub fn secret_input(ui: &mut Ui, id: Id, text: &mut String, width: f32, hint: &str) -> Response {
+    input(ui, id, text, width, hint, true)
+}
+
+fn input(ui: &mut Ui, id: Id, text: &mut String, width: f32, hint: &str, secret: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
-    let r = field_editor(ui, rect, id, text, hint, false);
+    let r = field_editor(ui, rect, id, text, hint, secret);
     if r.has_focus() {
         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, crate::theme::ACCENT), StrokeKind::Inside);
     } else if ui.rect_contains_pointer(rect) {

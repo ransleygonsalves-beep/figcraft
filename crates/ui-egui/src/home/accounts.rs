@@ -373,17 +373,15 @@ fn form(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
     };
     crate::dialogs::window(title, ctx).open(&mut open).show(ctx, |ui| {
         ui.set_width(FIELD_W + 20.0);
-        let field = |ui: &mut Ui, label: &str, value: &mut String, secret: bool| {
+        // Typed in place: the form follows every keystroke (the button lights as the last field
+        // is filled), and Enter in a field submits once the form is ready.
+        let mut entered = false;
+        let mut field = |ui: &mut Ui, label: &str, value: &mut String, secret: bool| {
             widgets::label(ui, label, t.text_secondary);
             let id = Id::unique(("account_form", label));
-            let changed = if secret {
-                widgets::secret_field_named(ui, id, value, FIELD_W, label)
-            } else {
-                widgets::text_field_named(ui, id, value, FIELD_W, label)
-            };
-            if let Some(v) = changed {
-                *value = v;
-            }
+            let r = if secret { widgets::secret_input(ui, id, value, FIELD_W, "") } else { widgets::text_input(ui, id, value, FIELD_W, "") };
+            crate::a11y::text(&r, label, if secret { "" } else { value });
+            entered |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         };
         field(ui, tr("Server"), &mut f.server, false);
         if f.reset {
@@ -410,7 +408,7 @@ fn form(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
             } else {
                 tr("Sign in")
             };
-            submit = widgets::button(ui, go, true, ready).clicked();
+            submit = widgets::button(ui, go, true, ready).clicked() || (entered && ready);
             let other = if f.invite || f.reset { tr("I already have an account") } else { tr("I have an invite") };
             if widgets::button(ui, other, false, true).clicked() {
                 f.invite = !(f.invite || f.reset);
