@@ -12,6 +12,13 @@
 //! [`CODE_LOCKOUT`] (links still join), and everyone together may get [`WRONG_CODES_PER_HOUR`]
 //! wrong an hour (an attacker with many addresses is slowed to that; while it lasts, people join
 //! with their links).
+//!
+//! Passwords are counted per account and address together: [`WRONG_PASSWORDS`] wrong ones in a row
+//! for one account from one address lock that account there for [`PASSWORD_LOCKOUT`], so someone
+//! elsewhere guessing a person's password can't lock that person out, and one person's typos don't
+//! lock the colleagues behind the same office address. An address is locked only after
+//! [`WRONG_PASSWORDS_PER_ADDRESS`] for any accounts, and an account everywhere only after
+//! [`WRONG_PASSWORDS_PER_ACCOUNT`] from all addresses together (guessing spread over many).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -49,6 +56,20 @@ pub const WRONG_CODES: u32 = 10;
 pub const CODE_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 /// Wrong codes everyone together may try an hour.
 pub const WRONG_CODES_PER_HOUR: f64 = 1_000.0;
+
+/// Wrong passwords in a row for one account from one address (within [`PASSWORD_LOCKOUT`] of each
+/// other) that lock that account from that address; a right one clears them.
+pub const WRONG_PASSWORDS: u32 = 5;
+/// How long an account, or an address, is locked out after too many wrong passwords.
+pub const PASSWORD_LOCKOUT: Duration = Duration::from_secs(15 * 60);
+/// Wrong passwords in a row from one address, for any accounts, that lock the address: enough for
+/// an office behind one address, few enough to stop one machine trying many accounts.
+pub const WRONG_PASSWORDS_PER_ADDRESS: u32 = 50;
+/// Wrong passwords in a row for one account from all addresses together that lock it everywhere
+/// (an admin's reset ends it): only guessing spread over many addresses gets there.
+pub const WRONG_PASSWORDS_PER_ACCOUNT: u32 = 100;
+/// Most accounts, and accounts at an address, whose wrong passwords are remembered.
+pub const MAX_ACCOUNTS: usize = 10_000;
 
 /// The rates (see the server's settings).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,13 +112,55 @@ struct Address {
     wrong_at: Instant,
     /// Locked out of join codes until then.
     locked: Option<Instant>,
+    /// Wrong passwords from this address, for any accounts.
+    passwords: Strikes,
     used: Instant,
+}
+
+/// Wrong tries in a row, when the last one was, and a lockout they led to.
+#[derive(Clone, Copy)]
+struct Strikes {
+    wrong: u32,
+    wrong_at: Instant,
+    locked: Option<Instant>,
+}
+
+impl Strikes {
+    fn new(now: Instant) -> Self {
+        Self { wrong: 0, wrong_at: now, locked: None }
+    }
+
+    /// How long it is still locked, if it is.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        Some(self.locked?.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+
+    /// A wrong try (`ok` false) counts toward `limit`, which locks it for `lockout`; tries further
+    /// apart than `lockout` start again, and a right one clears them when `forgive`.
+    fn tried(&mut self, ok: bool, forgive: bool, limit: u32, lockout: Duration, now: Instant) {
+        if now.saturating_duration_since(self.wrong_at) > lockout || (ok && forgive) {
+            self.wrong = 0;
+        }
+        if !ok {
+            self.wrong += 1;
+            self.wrong_at = now;
+            if self.wrong >= limit {
+                self.wrong = 0;
+                self.locked = Some(now + lockout);
+            }
+        }
+    }
 }
 
 /// The buckets of the addresses seen lately.
 pub struct Abuse {
     cfg: AbuseConfig,
     table: HashMap<Block, Address>,
+    /// Wrong passwords per account (its email as accounts compare it) from all addresses, and when
+    /// last tried.
+    accounts: HashMap<String, (Strikes, Instant)>,
+    /// Wrong passwords per account from one address (its own block: an IPv4 address or IPv6 /64).
+    at: HashMap<(String, Block), (Strikes, Instant)>,
     /// Publishing without the key, everyone together.
     publishes: Bucket,
     /// Wrong join codes, everyone together.
@@ -112,7 +175,43 @@ fn bucket(n: f64, period: f64) -> Bucket {
 impl Abuse {
     pub fn new(cfg: AbuseConfig) -> Self {
         let publishes = bucket(f64::from(cfg.publishes_per_hour) * PUBLISHES_ALL, 3600.0);
-        Self { cfg, table: HashMap::new(), publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
+        let (accounts, at) = (HashMap::new(), HashMap::new());
+        Self { cfg, table: HashMap::new(), accounts, at, publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
+    }
+
+    /// How long `account` (an email, compared as accounts compare it) is still locked out after
+    /// wrong passwords for someone at `ip`, if it is: from that address, or everywhere.
+    pub fn account_locked(&self, account: &str, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let here = self.at.get(&(account.to_string(), own_block(ip))).and_then(|(s, _)| s.left(now));
+        let everywhere = self.accounts.get(account).and_then(|(s, _)| s.left(now));
+        here.max(everywhere)
+    }
+
+    /// Clears `account`'s wrong passwords and lockouts (it chose a new password with a reset code).
+    pub fn forgive_account(&mut self, account: &str) {
+        self.accounts.remove(account);
+        self.at.retain(|(a, _), _| a.as_str() != account);
+    }
+
+    /// How long `ip` is still locked out of passwords (in any block it is in), if it is.
+    pub fn password_address_locked(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        ip_blocks(ip).into_iter().filter_map(|(k, _)| self.table.get(&k)?.passwords.left(now)).max()
+    }
+
+    /// `ip` tried a password for `account`, right (`ok`) or wrong. A wrong one counts toward the
+    /// account's lockout at that address ([`WRONG_PASSWORDS`]) and everywhere
+    /// ([`WRONG_PASSWORDS_PER_ACCOUNT`]), the address's ([`WRONG_PASSWORDS_PER_ADDRESS`]) and
+    /// everyone's ([`WRONG_CODES_PER_HOUR`]); a right one clears the account's counts only.
+    pub fn password_tried(&mut self, ip: IpAddr, account: &str, ok: bool, now: Instant) {
+        if !ok {
+            self.wrong_codes.take(now);
+        }
+        for (k, times) in ip_blocks(ip) {
+            let a = self.address(k, f64::from(times), now);
+            a.passwords.tried(ok, false, WRONG_PASSWORDS_PER_ADDRESS.saturating_mul(times), PASSWORD_LOCKOUT, now);
+        }
+        strike(&mut self.at, (account.to_string(), own_block(ip)), ok, WRONG_PASSWORDS, now);
+        strike(&mut self.accounts, account.to_string(), ok, WRONG_PASSWORDS_PER_ACCOUNT, now);
     }
 
     /// How long `ip` is still locked out of join codes (in any block it is in), if it is.
@@ -191,6 +290,7 @@ impl Abuse {
             wrong: 0,
             wrong_at: now,
             locked: None,
+            passwords: Strikes::new(now),
             used: now,
         });
         a.used = now;
@@ -236,4 +336,25 @@ impl Abuse {
         let Some(&cut) = used.get(used.len() / 2) else { return };
         self.table.retain(|_, a| a.used > cut);
     }
+}
+
+/// The block an address is itself (an IPv4 address, or an IPv6 /64): the narrowest of [`ip_blocks`].
+fn own_block(ip: IpAddr) -> Block {
+    ip_blocks(ip).first().map_or((ip, 128), |(b, _)| *b)
+}
+
+/// Counts a password try in `table` under `key` toward `limit` (a right one clears the count), at
+/// most [`MAX_ACCOUNTS`] keys: when full, the half tried longest ago is forgotten, keeping every
+/// key still locked out.
+fn strike<K: std::hash::Hash + Eq>(table: &mut HashMap<K, (Strikes, Instant)>, key: K, ok: bool, limit: u32, now: Instant) {
+    if !table.contains_key(&key) && table.len() >= MAX_ACCOUNTS {
+        let mut used: Vec<Instant> = table.values().map(|(_, u)| *u).collect();
+        used.sort_unstable();
+        if let Some(&cut) = used.get(used.len() / 2) {
+            table.retain(|_, (s, u)| *u > cut || s.left(now).is_some());
+        }
+    }
+    let (strikes, used) = table.entry(key).or_insert((Strikes::new(now), now));
+    strikes.tried(ok, true, limit, PASSWORD_LOCKOUT, now);
+    *used = now;
 }
