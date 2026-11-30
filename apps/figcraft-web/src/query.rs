@@ -1,5 +1,7 @@
-//! The page's URL: the invite link its fragment names, and the flags its query sets; and the server
-//! the page names for itself.
+//! The page's URL: the invite link its fragment names, and the flags its query sets; and what the
+//! page says of itself in its `<meta>` tags: its server, and team mode with its branding.
+
+use figcraft_ui_egui::sign_in::Team;
 
 /// The invite link in `#join=<link>` (`fragment` is `location.hash`, with or without its `#`), still
 /// escaped. The fragment, unlike the query, never leaves the browser, so the link's secret stays out
@@ -30,4 +32,34 @@ pub fn page_server(content: &str) -> Option<String> {
 /// when it is asked for.
 pub fn control(search: &str) -> bool {
     search.strip_prefix('?').unwrap_or(search).split('&').any(|entry| entry.split('=').next() == Some("control"))
+}
+
+/// Team mode, from the page's `<meta>` contents: `figcraft-sign-in` is `required` and
+/// `figcraft-server` names a server ([`page_server`]), so the page shows a sign-in screen for that
+/// server until you are signed in. `figcraft-brand-logo` and `figcraft-brand-name` brand it
+/// ([`brand_logo`], [`brand_name`]). `None` without either required meta: the app as usual.
+pub fn team(sign_in: Option<&str>, server: Option<&str>, logo: Option<&str>, name: Option<&str>) -> Option<Team> {
+    if !sign_in.is_some_and(|s| s.trim().eq_ignore_ascii_case("required")) {
+        return None;
+    }
+    let server = server.and_then(page_server)?;
+    Some(Team { server, brand_name: name.and_then(brand_name), logo_url: logo.and_then(brand_logo) })
+}
+
+/// The logo a page names for its sign-in screen: a path relative to the page (`brand/logo.png`) or
+/// an `https://` address, at most 512 characters. Other schemes (`javascript:`, `data:`, plain
+/// `http://`) and addresses with spaces or control characters are ignored.
+pub fn brand_logo(content: &str) -> Option<String> {
+    let c = content.trim();
+    let bad = c.is_empty() || c.len() > 512 || c.contains(|ch: char| ch.is_whitespace() || ch.is_control() || ch == '\\');
+    let scheme = c.split_once(':').is_some_and(|(head, _)| !head.contains('/'));
+    let allowed = if scheme { c.starts_with("https://") } else { !c.starts_with("//") };
+    (!bad && allowed).then(|| c.to_string())
+}
+
+/// The name a page gives its workspace (under the sign-in title): one line of at most 80
+/// characters, without control characters.
+pub fn brand_name(content: &str) -> Option<String> {
+    let c = content.trim();
+    (!c.is_empty() && c.chars().count() <= 80 && !c.contains(char::is_control)).then(|| c.to_string())
 }

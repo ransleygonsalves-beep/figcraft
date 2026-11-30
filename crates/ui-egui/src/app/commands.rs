@@ -1,6 +1,6 @@
 use super::{
-    Done, FigApp, LeftTab, MobilePanel, NodeId, PANEL_DEFAULT, RightTab, Value, comments, dev_compare, dialogs, home, import_report, json, layers,
-    live, menus, missing_fonts, plugins_ui, present, tabs, updates_ui, versions,
+    Done, Failed, FigApp, LeftTab, MobilePanel, NodeId, PANEL_DEFAULT, RightTab, Value, comments, dev_compare, dialogs, home, import_report, json,
+    layers, live, menus, missing_fonts, plugins_ui, present, tabs, updates_ui, versions,
 };
 
 impl FigApp {
@@ -71,20 +71,49 @@ impl FigApp {
     /// the answer arrives (the network wakes the window then); errors show as with [`run`](Self::run).
     /// [`Session::waiting_for`] tells the panels to show that it's on its way.
     pub fn run_background(&mut self, ctx: &egui::Context, id: &str, params: Value, done: Done) {
+        self.failing.retain(|(c, _)| c != id);
+        self.begin_background(ctx, id, params, done);
+    }
+
+    /// [`run_background`](Self::run_background) for a screen that shows the error in place (a
+    /// sign-in form under its fields): `failed` gets the error's text instead of the toast. It is
+    /// still logged and kept as the last error (`ui.inspect`'s `lastError`).
+    pub fn run_background_or(&mut self, ctx: &egui::Context, id: &str, params: Value, done: Done, failed: Failed) {
+        self.failing.retain(|(c, _)| c != id);
+        self.failing.push((id.to_string(), failed));
+        self.begin_background(ctx, id, params, done);
+    }
+
+    fn begin_background(&mut self, ctx: &egui::Context, id: &str, params: Value, done: Done) {
         self.waiting.retain(|(c, _)| c != id);
         let r = self.session.start_background(id, params);
         self.handle_ui_requests();
         match r {
-            Ok(Some(v)) => done(self, ctx, v),
+            Ok(Some(v)) => {
+                self.failing.retain(|(c, _)| c != id);
+                done(self, ctx, v);
+            }
             Ok(None) => self.waiting.push((id.to_string(), done)),
-            Err(e) => self.failed(id, &e),
+            Err(e) => self.background_failed(ctx, id, &e),
         }
+    }
+
+    /// Background command `id` failed: its own handler shows why ([`run_background_or`](Self::run_background_or)),
+    /// else the toast does.
+    fn background_failed(&mut self, ctx: &egui::Context, id: &str, e: &figcraft_engine::EngineError) {
+        let Some(i) = self.failing.iter().position(|(c, _)| c == id) else { return self.failed(id, e) };
+        let (_, failed) = self.failing.remove(i);
+        let msg = e.to_string();
+        log::warn!("{id}: {}", msg.escape_debug());
+        self.ui.last_error = Some(msg.clone());
+        failed(self, ctx, msg);
     }
 
     /// Stop waiting for command `id` (Cancel, or its window closed): its answer is dropped.
     pub fn cancel_background(&mut self, id: &str) {
         self.session.cancel_background(id);
         self.waiting.retain(|(c, _)| c != id);
+        self.failing.retain(|(c, _)| c != id);
     }
 
     /// Hand the results of background commands that finished to what's waiting for them.
@@ -93,9 +122,12 @@ impl FigApp {
             self.handle_ui_requests();
             let done = self.waiting.iter().position(|(c, _)| *c == id).map(|i| self.waiting.remove(i).1);
             match (r, done) {
-                (Ok(v), Some(done)) => done(self, ctx, v),
-                (Ok(_), None) => {}
-                (Err(e), _) => self.failed(&id, &e),
+                (Ok(v), Some(done)) => {
+                    self.failing.retain(|(c, _)| *c != id);
+                    done(self, ctx, v);
+                }
+                (Ok(_), None) => self.failing.retain(|(c, _)| *c != id),
+                (Err(e), _) => self.background_failed(ctx, &id, &e),
             }
         }
     }

@@ -22,6 +22,9 @@
 //! - host mode: `?host=parent` (a same-origin page embedding FigCraft in an `<iframe>`) or
 //!   `data-host="page"` on the canvas (the page's own document) hands the page the app's files
 //!   instead of downloading them and reports unsaved changes (`host`);
+//! - team mode: `<meta name="figcraft-sign-in" content="required">` beside `figcraft-server` opens on
+//!   a sign-in screen for that server (branded with `figcraft-brand-logo` and `figcraft-brand-name`)
+//!   and then the team's files, never a new draft (`query::team`, `figcraft_ui_egui::sign_in`);
 //! - live sessions: it joins sessions a desktop app hosts (File ▸ Join live session…) but can't
 //!   host one. A page served over `https://` can only reach sessions on the same computer
 //!

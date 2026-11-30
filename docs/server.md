@@ -422,6 +422,34 @@ server ending the session, removes it. The session's token travels inside the We
 message, never in an address. Serve the page and the server under the same `wss://` site (see
 [the reverse proxy](#behind-a-reverse-proxy-tls)).
 
+#### A sign-in page for your team
+
+A browser build served for one team can ask for a sign-in before anything else. In its
+`index.html`, next to the server's address:
+
+```html
+<meta name="figcraft-server" content="wss://figcraft.example.com/">
+<meta name="figcraft-sign-in" content="required">
+<meta name="figcraft-brand-logo" content="brand/logo-white.png">
+<meta name="figcraft-brand-name" content="Example design workspace">
+```
+
+- `figcraft-sign-in` = `required` (with `figcraft-server`) turns team mode on: the page opens on a
+  full-page sign-in card for that server instead of a new file, and keeps showing it until you are
+  signed in there. The card also makes an account with an admin's invite code (**I have an
+  invite**) and sets a new password with a reset code (**Forgot password?**). The server's answer
+  ("wrong email or password", a lockout) shows under the fields. Once signed in, Home ▸ Online
+  lists the team's files; **Sign out**, or the server ending the session, brings the card back.
+  Without the meta (or without a server) the page works as before.
+- `figcraft-brand-logo` (optional): a picture shown at the top of the card, 168 px wide. A path
+  relative to the page or an `https://` address; PNG, JPEG, WebP, GIF or SVG, at most 4 MiB and
+  4096 px a side. If it can't be fetched or read, the card shows FigCraft's name instead and the
+  browser console says why.
+- `figcraft-brand-name` (optional): one line under the title (at most 80 characters).
+
+Team mode is a convenience, not access control: the server decides who may open what
+(`accounts_only = true` keeps everyone else out; see [going live](#going-live-with-accounts-only)).
+
 ### The admin panel
 
 Home ▸ Online ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make

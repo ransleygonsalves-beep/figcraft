@@ -737,6 +737,12 @@ fn text_field_in(ui: &mut Ui, id: Id, value: &str, rect: Rect, placeholder: &str
 /// editor is more than a line of text, and in a box of one line's height the text hangs below the
 /// middle (#1703).
 pub(crate) fn field_editor(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, password: bool) -> Response {
+    field_editor_font(ui, rect, id, text, hint, password, regular(11.0))
+}
+
+/// [`field_editor`] with its text (and `hint`) in `font`: a larger field, such as the sign-in
+/// screen's.
+pub(crate) fn field_editor_font(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, password: bool, font: egui::FontId) -> Response {
     let t = Tokens::get(ui.ctx());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))));
     let r = child.add(
@@ -745,8 +751,8 @@ pub(crate) fn field_editor(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, h
             .frame(egui::Frame::NONE)
             .password(password)
             .align(Align2::LEFT_CENTER)
-            .font(regular(11.0))
-            .hint_text(egui::RichText::new(hint).font(regular(11.0)).color(t.text_tertiary))
+            .font(font.clone())
+            .hint_text(egui::RichText::new(hint).font(font).color(t.text_tertiary))
             .desired_width(rect.width() - 16.0)
             .min_size(vec2(0.0, rect.height())),
     );
