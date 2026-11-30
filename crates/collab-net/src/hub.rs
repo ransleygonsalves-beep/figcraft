@@ -138,6 +138,11 @@ fn unsupported(protocol: u32) -> String {
     format!("protocol {protocol} isn't supported (this server speaks {PROTOCOL})")
 }
 
+/// Whether `msg` asks to be shown by another name ([`message::Signal::NAME`]).
+fn renames(msg: &ClientMsg) -> bool {
+    matches!(msg, ClientMsg::Signal(s) if s.kind == message::Signal::NAME)
+}
+
 /// What someone in a file is told when the link they joined with is revoked (its owner stopped
 /// sharing): the session's end for them.
 pub const STOPPED: &str = "Sharing was stopped: the link you joined with no longer works. Your copy stays open";
@@ -290,6 +295,10 @@ impl<B: Backend> Hub<B> {
                 let error = self.backend.report(&file, link.as_deref(), ip, reason).err();
                 self.answer(conn, &ServerMsg::Reported { error });
             }
+            // Someone in with an account is shown by the name the server gave it (the account's, or
+            // "<label> for <name>" for an agent token): a client asking to be called otherwise is
+            // ignored, so nobody can show up as someone else.
+            Some(Kind::Joined { account: Some(_), .. }) if renames(&msg) => {}
             Some(Kind::Joined { file, id, .. }) => {
                 let (file, id) = (file.clone(), *id);
                 self.client_message(&file, id, msg, Some(bytes));

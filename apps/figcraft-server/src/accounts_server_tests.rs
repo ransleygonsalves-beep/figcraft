@@ -256,6 +256,46 @@ fn the_servers_version_history_says_who_edited_and_restores_for_everyone() {
     server.stop();
 }
 
+/// Someone in with an account is shown by the account's name: a client asking the server to call it
+/// something else (a changed app) is ignored, so nobody shows up as someone else.
+#[test]
+fn an_account_join_keeps_the_accounts_name() {
+    use figcraft_collab::message::{ACCOUNT_TOKEN, ClientMsg, Signal};
+    use serde_json::json;
+    let dir = TempDir::new("account-name");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let url = format!("ws://{}/", server.addr());
+    let endpoint = Endpoint::plain(server.addr().to_string());
+    let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin: true }], &NetLimits::default(), Duration::from_secs(5));
+    let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
+    let mut ada = crate::test_util::session("Ada");
+    ada.execute("account.join", &json!({"server": url, "code": code, "email": "ada@example.com", "name": "Ada", "password": "a long password"}))
+        .unwrap();
+    ada.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
+    let file = ada.execute("account.publish", &json!({"server": url, "name": "Brand"})).unwrap()["file"].as_str().unwrap().to_string();
+    pump(&mut [&mut ada], "Ada in her file", |s| live(s[0]));
+    let code = ada.execute("account.invite", &json!({"server": url})).unwrap()["code"].as_str().unwrap().to_string();
+    let mut dee = crate::test_util::session("Dee");
+    dee.execute("account.join", &json!({"server": url, "code": code, "email": "dee@example.com", "name": "Dee", "password": "another password"}))
+        .unwrap();
+    ada.execute("account.share", &json!({"server": url, "file": file, "email": "dee@example.com", "access": "edit"})).unwrap();
+    // Dee's session, joined by a client that isn't the app, asks to be called "Ada (Admin)".
+    let token = format!("{ACCOUNT_TOKEN}{}", dee.prefs.accounts[0].token);
+    let mut raw = crate::test_util::Raw::connect(server.addr());
+    raw.send(&figcraft_collab::Client::hello(&file, &token, "Ada (Admin)", ""));
+    pump(&mut [&mut ada], "Dee in", |s| s[0].live().peers.values().any(|p| p.name == "Dee"));
+    raw.send(&ClientMsg::Signal(Signal { kind: Signal::NAME.into(), text: "Ada (Admin)".into() }));
+    let names = |s: &figcraft_engine::Session| s.live().peers.values().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        pump(&mut [&mut ada], "a moment", |_| true);
+        assert_eq!(names(&ada), ["Dee"], "shown by the account's name, whatever it asks to be called");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop((ada, dee, raw));
+    server.stop();
+}
+
 /// Going live with accounts only: an agent's token opens files with at most its access, shows as
 /// acting for its account (its comments too), can't share, is in a file once however often it opens
 /// it, and is disconnected for good when ended (a new token joins again in the same tab); an admin's
