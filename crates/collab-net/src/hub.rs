@@ -149,6 +149,13 @@ pub const REMOVED: &str = "You were removed from this session. Your copy stays o
 /// Why a removed person's address can't join the file again.
 const BARRED: &str = "you were removed from this session";
 
+/// What someone signed in with an account is told when its session ends (signed out, the account
+/// disabled or its password reset): apps take it as final and don't retry (`FINAL_REFUSALS`).
+const SIGNED_OUT: &str = "you were signed out of this server";
+
+/// What an agent signed in with an agent token is told when the token is ended: final too.
+const AGENT_ENDED: &str = "this agent token was ended or has expired: make a new one";
+
 /// The most addresses one file keeps barred.
 const MAX_BARRED: usize = 256;
 
@@ -608,24 +615,31 @@ impl<B: Backend> Hub<B> {
             self.barred.remove(&file);
             self.kick(&users, "this file was removed from the server");
         }
-        if !handled.signed_out.is_empty() || !handled.ended.is_empty() {
-            let users: Vec<u64> = self
-                .conns
-                .iter()
-                .filter(|(k, c)| {
-                    **k != conn
-                        && match &c.kind {
-                            Kind::Joined { account: Some((u, _)), session, .. } => {
-                                handled.signed_out.contains(u) || session.as_ref().is_some_and(|s| handled.ended.contains(s))
-                            }
-                            Kind::Account { user: u, session } => handled.signed_out.contains(u) || handled.ended.contains(session),
-                            _ => false,
-                        }
-                })
-                .map(|(k, _)| *k)
-                .collect();
-            self.kick(&users, "you were signed out of this server");
+        let signed_out = self.signed_in(conn, &handled.signed_out, &handled.ended);
+        self.kick(&signed_out, SIGNED_OUT);
+        let agents = self.signed_in(conn, &[], &handled.agents_ended);
+        self.kick(&agents, AGENT_ENDED);
+    }
+
+    /// The connections, but `conn`, signed in as one of `users` or with one of `sessions`.
+    fn signed_in(&self, conn: u64, users: &[u64], sessions: &[String]) -> Vec<u64> {
+        if users.is_empty() && sessions.is_empty() {
+            return Vec::new();
         }
+        self.conns
+            .iter()
+            .filter(|(k, c)| {
+                **k != conn
+                    && match &c.kind {
+                        Kind::Joined { account: Some((u, _)), session, .. } => {
+                            users.contains(u) || session.as_ref().is_some_and(|s| sessions.contains(s))
+                        }
+                        Kind::Account { user: u, session } => users.contains(u) || sessions.contains(session),
+                        _ => false,
+                    }
+            })
+            .map(|(k, _)| *k)
+            .collect()
     }
 
     /// A join code: the file it opens and the token to join it with, then the connection closes

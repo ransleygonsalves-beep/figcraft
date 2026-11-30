@@ -554,7 +554,7 @@ impl Backend for Store {
             AccountReq::RevokeAgentToken { id } => match self.accounts.revoke_agent(user, &id) {
                 Ok(ended) => {
                     audit(self, "agent_token_ended", json!({"token_id": id}));
-                    AccountHandled { ended: vec![ended], ..AccountReply::Done.into() }
+                    AccountHandled { agents_ended: vec![ended], ..AccountReply::Done.into() }
                 }
                 Err(e) => failed(e),
             },

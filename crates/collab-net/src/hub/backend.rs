@@ -44,13 +44,15 @@ pub struct AccountHandled {
     pub removed: Option<String>,
     /// Accounts whose sessions ended (disabled, or a password change): their connections close.
     pub signed_out: Vec<u64>,
-    /// Sessions that ended (by their id: an agent token ended): their connections close.
+    /// Sessions that ended (by their id: signed out): their connections close.
     pub ended: Vec<String>,
+    /// Agent tokens that were ended (by their session's id): their connections close, saying so.
+    pub agents_ended: Vec<String>,
 }
 
 impl From<AccountReply> for AccountHandled {
     fn from(reply: AccountReply) -> Self {
-        Self { reply, members_changed: Vec::new(), removed: None, signed_out: Vec::new(), ended: Vec::new() }
+        Self { reply, members_changed: Vec::new(), removed: None, signed_out: Vec::new(), ended: Vec::new(), agents_ended: Vec::new() }
     }
 }
 

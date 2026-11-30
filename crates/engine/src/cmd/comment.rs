@@ -280,9 +280,11 @@ pub fn agent_author(name: &str) -> String {
     if n.is_empty() { DEFAULT_AGENT.into() } else { format!("{n} (agent)") }
 }
 
-/// Who acts when no `author` is given: the AI agent the command runs for, else the user.
+/// Who acts when no `author` is given: in a file opened with an account, the name its server gave
+/// you there ([`crate::accounts::account_name`]: an agent token's is "Claude for Dee"); else the AI
+/// agent the command runs for, else the user.
 pub fn acting_name(s: &Session) -> String {
-    s.agent.clone().unwrap_or_else(|| user_name(s))
+    crate::accounts::account_name(s).or_else(|| s.agent.clone()).unwrap_or_else(|| user_name(s))
 }
 
 /// Who is acting: `author` from the params, else [`acting_name`].
