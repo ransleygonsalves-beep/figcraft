@@ -414,7 +414,7 @@ impl Backend for Store {
                 let s = self.account_session(&token).ok_or("you were signed out of this server: sign in again")?;
                 return Ok(OpenedAccount { user: s.user.id, session: s.id, reply: AccountReply::SignedIn { token, user: s.user } });
             }
-            AccountAuth::Password { email, password } => match self.guessed(ip, |s| s.accounts.sign_in(&email, &password)) {
+            AccountAuth::Password { email, password } => match self.guessed_password(ip, &email, |s| s.accounts.sign_in(&email, &password)) {
                 Ok(signed) => (signed, "password"),
                 Err(why) => {
                     self.audit.note("sign_in_refused", None, Some(ip), json!({"email": clip_email(&email), "reason": why}));
@@ -436,7 +436,10 @@ impl Backend for Store {
                     self.audit.note("reset_refused", None, Some(ip), json!({"reason": why}));
                 }
                 open?;
-                (self.accounts.reset(&code, &password)?, "reset code")
+                let signed = self.accounts.reset(&code, &password)?;
+                // A new password from the admin's code ends a lockout from wrong passwords.
+                self.abuse.forgive_account(&signed.user.email);
+                (signed, "reset code")
             }
         };
         log::info!("event=signed_in user={} ip={ip}", signed.user.id);
@@ -603,6 +606,15 @@ impl Backend for Store {
     fn account_access(&mut self, user: u64, file: &str) -> Option<Access> {
         let user = self.accounts.user(user)?;
         self.access_of(&user, file)
+    }
+
+    fn session_access(&mut self, user: u64, session: Option<&str>, file: &str) -> Option<Access> {
+        let access = self.account_access(user, file)?;
+        // An agent opens files with at most its token's access, as when it joined.
+        Some(match session.and_then(|s| self.accounts.agent_of(s)) {
+            Some(agent) => access.at_most(agent.access),
+            None => access,
+        })
     }
 
     fn closing(&self) -> Closing {

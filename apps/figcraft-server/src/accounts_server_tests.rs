@@ -336,3 +336,126 @@ fn agent_tokens_resets_and_the_audit_log_with_accounts_only() {
     drop((ada, dee, agent, again, raw));
     server.stop();
 }
+
+/// A team behind one office address: one person's wrong passwords lock their own account, and
+/// everyone else at the same address still signs in.
+#[test]
+fn wrong_passwords_lock_the_account_not_the_shared_address() {
+    let dir = TempDir::new("password-lockout");
+    let mut cfg = config(dir.path());
+    cfg.accounts_only = true;
+    let mut server = crate::start(&cfg).unwrap();
+    let endpoint = Endpoint::plain(server.addr().to_string());
+    let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin: true }], &NetLimits::default(), Duration::from_secs(5));
+    let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
+    let auth = AccountAuth::Invite { code, email: "admin@example.com".into(), name: "Ada".into(), password: "a long password".into() };
+    let (opened, replies) = ask(&endpoint, auth, vec![AccountReq::CreateInvite { admin: false }]).unwrap();
+    signed(opened);
+    let AccountReply::Invite { code: dee_code, .. } = replies[0].clone() else { panic!("{:?}", replies[0]) };
+    let auth = AccountAuth::Invite { code: dee_code, email: "dee@example.com".into(), name: "Dee".into(), password: "dee's password".into() };
+    let (_, dee_id) = signed(ask(&endpoint, auth, vec![]).unwrap().0);
+    let password = |email: &str, password: &str| AccountAuth::Password { email: email.into(), password: password.into() };
+    // Dee mistypes until her account locks (the email's case doesn't make it another account).
+    for i in 0..crate::abuse::WRONG_PASSWORDS {
+        let email = if i % 2 == 0 { "dee@example.com" } else { " DEE@Example.com" };
+        let why = ask(&endpoint, password(email, "typo"), vec![]).unwrap_err();
+        assert!(why.contains(crate::accounts::WRONG), "try {i}: {why}");
+    }
+    let locked = ask(&endpoint, password("dee@example.com", "dee's password"), vec![]).unwrap_err();
+    assert!(locked.contains("too many wrong passwords for this account"), "even the right password waits: {locked}");
+    // Ada, at the same address, isn't locked out, and resets Dee's password.
+    let (_, replies) = ask(&endpoint, password("admin@example.com", "a long password"), vec![AccountReq::ResetPassword { id: dee_id }]).unwrap();
+    let AccountReply::ResetCode { code: reset, .. } = replies[0].clone() else { panic!("{:?}", replies[0]) };
+    // The reset code signs Dee in with a new password and ends her lockout.
+    signed(ask(&endpoint, AccountAuth::Reset { code: reset, password: "dee's new password".into() }, vec![]).unwrap().0);
+    signed(ask(&endpoint, password("dee@example.com", "dee's new password"), vec![]).unwrap().0);
+    server.stop();
+}
+
+/// Raising someone's access while they are in the file takes effect at once: their connection
+/// closes to reconnect, their app joins again by itself with what they may do now, and their edits
+/// reach everyone. An agent capped below the new level isn't reconnected.
+#[test]
+fn raised_access_reaches_an_open_session_without_rejoining() {
+    use serde_json::json;
+    let dir = TempDir::new("raised-access");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let url = format!("ws://{}/", server.addr());
+    let endpoint = Endpoint::plain(server.addr().to_string());
+    let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin: true }], &NetLimits::default(), Duration::from_secs(5));
+    let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
+    let mut ada = crate::test_util::session("Ada");
+    ada.execute("account.join", &json!({"server": url, "code": code, "email": "ada@example.com", "name": "Ada", "password": "a long password"}))
+        .unwrap();
+    ada.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
+    let file = ada.execute("account.publish", &json!({"server": url, "name": "Brand"})).unwrap()["file"].as_str().unwrap().to_string();
+    pump(&mut [&mut ada], "Ada in her file", |s| live(s[0]));
+    let code = ada.execute("account.invite", &json!({"server": url})).unwrap()["code"].as_str().unwrap().to_string();
+    let mut dee = crate::test_util::session("Dee");
+    dee.execute("account.join", &json!({"server": url, "code": code, "email": "dee@example.com", "name": "Dee", "password": "another password"}))
+        .unwrap();
+    ada.execute("account.share", &json!({"server": url, "file": file, "email": "dee@example.com", "access": "comment"})).unwrap();
+    dee.execute("account.open", &json!({"server": url, "file": file})).unwrap();
+    pump(&mut [&mut ada, &mut dee], "Dee in with comment access", |s| live(s[1]) && s[1].live_summary()["access"] == "comment");
+    // Dee's agent, capped at comment, joins too.
+    let token = dee.execute("account.agentToken", &json!({"server": url, "access": "comment"})).unwrap()["token"].as_str().unwrap().to_string();
+    let mut agent = crate::test_util::session("Agent");
+    agent.prefs.accounts.push(figcraft_engine::accounts::SignedIn {
+        server: url.clone(),
+        token,
+        id: 0,
+        email: "dee@example.com".into(),
+        name: "Dee".into(),
+        admin: false,
+    });
+    agent.execute("account.open", &json!({"server": url, "file": file})).unwrap();
+    pump(&mut [&mut ada, &mut dee, &mut agent], "the agent in", |s| live(s[2]));
+    assert_eq!(agent.live_summary()["access"], "comment");
+    // Ada raises Dee to edit while she is in the file: Dee's app reconnects with edit by itself.
+    ada.execute("account.share", &json!({"server": url, "file": file, "email": "dee@example.com", "access": "edit"})).unwrap();
+    pump(&mut [&mut ada, &mut dee, &mut agent], "Dee back with edit access", |s| live(s[1]) && s[1].live_summary()["access"] == "edit");
+    let made = dee.execute("shape.rectangle", &json!({"x": 100, "y": 0, "width": 40, "height": 40})).unwrap();
+    let rect = figcraft_doc::NodeId(made["id"].as_u64().unwrap());
+    pump(&mut [&mut ada, &mut dee, &mut agent], "Dee's rectangle at Ada", |s| s[0].doc().unwrap().contains(rect));
+    // The agent stays capped at comment, and stayed in the session.
+    assert!(live(&agent));
+    assert_eq!(agent.live_summary()["access"], "comment");
+    drop((ada, dee, agent));
+    server.stop();
+}
+
+/// The counting itself: a right password clears an account's count, an address is locked only
+/// after many wrong passwords across accounts, and accounts are counted apart.
+#[test]
+fn password_strikes_count_per_account_and_per_address() {
+    use crate::abuse::{Abuse, AbuseConfig, WRONG_PASSWORDS, WRONG_PASSWORDS_PER_ADDRESS};
+    let cfg = AbuseConfig { open: false, connects_per_minute: 30, publishes_per_hour: 10, messages_per_second: 200 };
+    let mut abuse = Abuse::new(cfg);
+    let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let now = std::time::Instant::now();
+    // One short of the lockout, then the right password: the count starts again.
+    for _ in 1..WRONG_PASSWORDS {
+        abuse.password_tried(ip, "dee@example.com", false, now);
+    }
+    abuse.password_tried(ip, "dee@example.com", true, now);
+    for _ in 1..WRONG_PASSWORDS {
+        abuse.password_tried(ip, "dee@example.com", false, now);
+    }
+    assert!(abuse.account_locked("dee@example.com", now).is_none(), "a right password clears the count");
+    abuse.password_tried(ip, "dee@example.com", false, now);
+    assert!(abuse.account_locked("dee@example.com", now).is_some(), "the limit locks the account");
+    assert!(abuse.account_locked("ada@example.com", now).is_none(), "other accounts aren't locked");
+    // The address: many accounts' wrong passwords, short of its own limit, don't lock it ...
+    let other: std::net::IpAddr = "198.51.100.9".parse().unwrap();
+    for i in 1..WRONG_PASSWORDS_PER_ADDRESS {
+        abuse.password_tried(other, &format!("guess{i}@example.com"), false, now);
+    }
+    assert!(abuse.password_address_locked(other, now).is_none());
+    // ... and the limit does, without touching the first address.
+    abuse.password_tried(other, "one-more@example.com", false, now);
+    assert!(abuse.password_address_locked(other, now).is_some());
+    assert!(abuse.password_address_locked(ip, now).is_none());
+    // A lockout ends.
+    let later = now + crate::abuse::PASSWORD_LOCKOUT + Duration::from_secs(1);
+    assert!(abuse.account_locked("dee@example.com", later).is_none() && abuse.password_address_locked(other, later).is_none());
+}

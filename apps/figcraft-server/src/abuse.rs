@@ -12,6 +12,11 @@
 //! [`CODE_LOCKOUT`] (links still join), and everyone together may get [`WRONG_CODES_PER_HOUR`]
 //! wrong an hour (an attacker with many addresses is slowed to that; while it lasts, people join
 //! with their links).
+//!
+//! Passwords are counted per account as well as per address: [`WRONG_PASSWORDS`] wrong ones in a
+//! row lock that account (its email) for [`PASSWORD_LOCKOUT`], and an address is locked only after
+//! [`WRONG_PASSWORDS_PER_ADDRESS`], since a team behind one office address shares it and one
+//! person's typos mustn't lock everyone else out.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -49,6 +54,17 @@ pub const WRONG_CODES: u32 = 10;
 pub const CODE_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 /// Wrong codes everyone together may try an hour.
 pub const WRONG_CODES_PER_HOUR: f64 = 1_000.0;
+
+/// Wrong passwords in a row for one account (within [`PASSWORD_LOCKOUT`] of each other) that lock
+/// that account; a right one clears them.
+pub const WRONG_PASSWORDS: u32 = 5;
+/// How long an account, or an address, is locked out after too many wrong passwords.
+pub const PASSWORD_LOCKOUT: Duration = Duration::from_secs(15 * 60);
+/// Wrong passwords in a row from one address, for any accounts, that lock the address: enough for
+/// an office behind one address, few enough to stop one machine trying many accounts.
+pub const WRONG_PASSWORDS_PER_ADDRESS: u32 = 50;
+/// Most accounts whose wrong passwords are remembered.
+pub const MAX_ACCOUNTS: usize = 10_000;
 
 /// The rates (see the server's settings).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,13 +107,52 @@ struct Address {
     wrong_at: Instant,
     /// Locked out of join codes until then.
     locked: Option<Instant>,
+    /// Wrong passwords from this address, for any accounts.
+    passwords: Strikes,
     used: Instant,
+}
+
+/// Wrong tries in a row, when the last one was, and a lockout they led to.
+#[derive(Clone, Copy)]
+struct Strikes {
+    wrong: u32,
+    wrong_at: Instant,
+    locked: Option<Instant>,
+}
+
+impl Strikes {
+    fn new(now: Instant) -> Self {
+        Self { wrong: 0, wrong_at: now, locked: None }
+    }
+
+    /// How long it is still locked, if it is.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        Some(self.locked?.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+
+    /// A wrong try (`ok` false) counts toward `limit`, which locks it for `lockout`; tries further
+    /// apart than `lockout` start again, and a right one clears them when `forgive`.
+    fn tried(&mut self, ok: bool, forgive: bool, limit: u32, lockout: Duration, now: Instant) {
+        if now.saturating_duration_since(self.wrong_at) > lockout || (ok && forgive) {
+            self.wrong = 0;
+        }
+        if !ok {
+            self.wrong += 1;
+            self.wrong_at = now;
+            if self.wrong >= limit {
+                self.wrong = 0;
+                self.locked = Some(now + lockout);
+            }
+        }
+    }
 }
 
 /// The buckets of the addresses seen lately.
 pub struct Abuse {
     cfg: AbuseConfig,
     table: HashMap<Block, Address>,
+    /// Wrong passwords per account (its email as accounts compare it), and when last tried.
+    accounts: HashMap<String, (Strikes, Instant)>,
     /// Publishing without the key, everyone together.
     publishes: Bucket,
     /// Wrong join codes, everyone together.
@@ -112,7 +167,42 @@ fn bucket(n: f64, period: f64) -> Bucket {
 impl Abuse {
     pub fn new(cfg: AbuseConfig) -> Self {
         let publishes = bucket(f64::from(cfg.publishes_per_hour) * PUBLISHES_ALL, 3600.0);
-        Self { cfg, table: HashMap::new(), publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
+        Self { cfg, table: HashMap::new(), accounts: HashMap::new(), publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
+    }
+
+    /// How long `account` (an email, compared as accounts compare it) is still locked out after
+    /// wrong passwords, if it is.
+    pub fn account_locked(&self, account: &str, now: Instant) -> Option<Duration> {
+        self.accounts.get(account)?.0.left(now)
+    }
+
+    /// Clears `account`'s wrong passwords and lockout (it chose a new password with a reset code).
+    pub fn forgive_account(&mut self, account: &str) {
+        self.accounts.remove(account);
+    }
+
+    /// How long `ip` is still locked out of passwords (in any block it is in), if it is.
+    pub fn password_address_locked(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        ip_blocks(ip).into_iter().filter_map(|(k, _)| self.table.get(&k)?.passwords.left(now)).max()
+    }
+
+    /// `ip` tried a password for `account`, right (`ok`) or wrong. A wrong one counts toward the
+    /// account's lockout ([`WRONG_PASSWORDS`]), the address's ([`WRONG_PASSWORDS_PER_ADDRESS`]) and
+    /// everyone's ([`WRONG_CODES_PER_HOUR`]); a right one clears the account's count only.
+    pub fn password_tried(&mut self, ip: IpAddr, account: &str, ok: bool, now: Instant) {
+        if !ok {
+            self.wrong_codes.take(now);
+        }
+        for (k, times) in ip_blocks(ip) {
+            let a = self.address(k, f64::from(times), now);
+            a.passwords.tried(ok, false, WRONG_PASSWORDS_PER_ADDRESS.saturating_mul(times), PASSWORD_LOCKOUT, now);
+        }
+        if !self.accounts.contains_key(account) && self.accounts.len() >= MAX_ACCOUNTS {
+            self.forget_oldest_accounts(now);
+        }
+        let (strikes, used) = self.accounts.entry(account.to_string()).or_insert((Strikes::new(now), now));
+        strikes.tried(ok, true, WRONG_PASSWORDS, PASSWORD_LOCKOUT, now);
+        *used = now;
     }
 
     /// How long `ip` is still locked out of join codes (in any block it is in), if it is.
@@ -191,6 +281,7 @@ impl Abuse {
             wrong: 0,
             wrong_at: now,
             locked: None,
+            passwords: Strikes::new(now),
             used: now,
         });
         a.used = now;
@@ -235,5 +326,14 @@ impl Abuse {
         used.sort_unstable();
         let Some(&cut) = used.get(used.len() / 2) else { return };
         self.table.retain(|_, a| a.used > cut);
+    }
+
+    /// Forgets the half of the accounts' wrong passwords tried longest ago, keeping every account
+    /// still locked out.
+    fn forget_oldest_accounts(&mut self, now: Instant) {
+        let mut used: Vec<Instant> = self.accounts.values().map(|(_, u)| *u).collect();
+        used.sort_unstable();
+        let Some(&cut) = used.get(used.len() / 2) else { return };
+        self.accounts.retain(|_, (s, u)| *u > cut || s.left(now).is_some());
     }
 }

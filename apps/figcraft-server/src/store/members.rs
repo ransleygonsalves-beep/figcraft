@@ -115,7 +115,37 @@ impl Store {
         self.manages(user, file)
     }
 
-    /// Run a password or invite check for `ip`, counted like a join code: too many wrong ones
+    /// Run a password check for `email` from `ip`: too many wrong ones for that account lock the
+    /// account for a while, and many more from one address lock the address (see
+    /// [`crate::abuse::WRONG_PASSWORDS`]), so people sharing an office address don't lock each
+    /// other out. A locked account is refused even with the right password.
+    pub fn guessed_password<T>(
+        &mut self,
+        ip: std::net::IpAddr,
+        email: &str,
+        check: impl FnOnce(&mut Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let now = std::time::Instant::now();
+        let account = email.trim().to_lowercase();
+        let minutes = |left: std::time::Duration| left.as_secs() / 60 + 1;
+        if let Some(left) = self.abuse.account_locked(&account, now) {
+            return Err(format!("too many wrong passwords for this account: try again in {} minutes, or ask your admin to reset it", minutes(left)));
+        }
+        if let Some(left) = self.abuse.password_address_locked(ip, now) {
+            return Err(format!("too many wrong passwords from your address: try again in {} minutes", minutes(left)));
+        }
+        if !self.abuse.allow(ip, crate::abuse::Action::Code, now) {
+            return Err("too many tries from your address: wait a minute and try again".into());
+        }
+        if !self.abuse.codes_open(now) {
+            return Err("sign-in is paused on this server for a while (too many wrong tries): try again later".into());
+        }
+        let out = check(self);
+        self.abuse.password_tried(ip, &account, out.is_ok(), now);
+        out
+    }
+
+    /// Run an invite or reset code check for `ip`, counted like a join code: too many wrong ones
     /// from an address lock it out for a while, and too many from everyone pause them for all.
     pub fn guessed<T>(&mut self, ip: std::net::IpAddr, check: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
         let now = std::time::Instant::now();
