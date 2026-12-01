@@ -299,13 +299,15 @@ fn closing_a_live_file_on_the_server_asks_nothing_and_downloads_nothing() {
     u.frame(vec![]);
     let uid = u.app.session.ds().unwrap().uid;
     assert!(!crate::team::on_server(&u.app, uid), "an edit the server hasn't confirmed yet");
-    crate::windows::ask_close_tab(&mut u.app, u.app.session.active);
+    let front = u.app.session.active;
+    crate::windows::ask_close_tab(&mut u.app, front);
     assert_eq!(u.app.ui.close_tab, Some(crate::windows::TabClose::Ask(uid)), "so closing asks");
     u.app.ui.close_tab = None;
     confirm(&mut u, &script, &mut server, id);
     assert!(u.app.session.ds().unwrap().is_dirty(), "no version kept since the edit");
     assert!(crate::team::on_server(&u.app, uid), "every edit is on the server");
-    crate::windows::ask_close_tab(&mut u.app, u.app.session.active);
+    let front = u.app.session.active;
+    crate::windows::ask_close_tab(&mut u.app, front);
     u.frame(vec![]);
     assert_eq!(u.app.ui.close_tab, None, "no unsaved-changes question");
     assert!(u.app.session.docs.is_empty(), "the tab closed");
@@ -320,7 +322,8 @@ fn save_when_closing_a_draft_puts_it_on_the_teams_server_instead_of_a_download()
     u.app.ui.home = false;
     u.app.run("shape.rectangle", json!({"x": 0, "y": 0, "width": 10, "height": 10})).expect("an edit in the draft");
     let uid = u.app.session.ds().unwrap().uid;
-    crate::windows::ask_close_tab(&mut u.app, u.app.session.active);
+    let front = u.app.session.active;
+    crate::windows::ask_close_tab(&mut u.app, front);
     assert_eq!(u.app.ui.close_tab, Some(crate::windows::TabClose::Ask(uid)), "a draft's edits would be lost: it asks");
     // Save was answered.
     u.app.ui.close_tab = Some(crate::windows::TabClose::Save(uid));
