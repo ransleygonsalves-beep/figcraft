@@ -34,6 +34,15 @@ pub(crate) fn start_join(
     Ok(id)
 }
 
+/// Join session `id`, which can't go on by itself ([`Live::rejoinable`]), again in its tab
+/// through `link`: the same file, with what lets you in now (a new sign-in's token).
+pub(crate) fn rejoin(s: &mut Session, cmd: &str, id: SessionId, link: &str) -> Result<()> {
+    if let Some(held) = s.live.sessions.get_mut(&id).and_then(|l| l.stranded.as_mut()) {
+        link.clone_into(&mut held.link);
+    }
+    s.live_rejoin(cmd, id)
+}
+
 fn leave(s: &mut Session, p: &Value) -> Result<Value> {
     // A join on its way is called off by its id, whichever tab is in front (the Join dialog's
     // Cancel); one that already ended is no error.

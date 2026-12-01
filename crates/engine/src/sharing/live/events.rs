@@ -309,11 +309,12 @@ impl Session {
 
     /// Tell session `id` your name from Preferences when it shows you by another one. The default
     /// name isn't sent: the name the session gave you ("Guest N") stays. A host older than
-    /// renaming ignores it.
+    /// renaming ignores it. A file opened with an account shows you by the account's name, which
+    /// its server gave you: it stays.
     fn live_send_name(&mut self, id: SessionId) {
         let name = display_name(&self.prefs);
         let Some(live) = self.live.sessions.get_mut(&id) else { return };
-        if name.is_empty() || !live.signals {
+        if name.is_empty() || !live.signals || crate::accounts::account_file(live).is_some() {
             return;
         }
         let Some(info) = live.info.as_mut().filter(|i| i.name != name) else { return };

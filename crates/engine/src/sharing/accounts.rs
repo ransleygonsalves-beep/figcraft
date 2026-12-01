@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::CommandSpec;
-use crate::live::{NetReply, NetRequest};
+use crate::live::{Live, NetReply, NetRequest, SessionId};
 use crate::params::{boolean, num, req_string, string};
 use crate::{EngineError, Result, Session, bad, spec};
 
@@ -192,13 +192,57 @@ fn files(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"server": server, "files": files.iter().map(file_json).collect::<Vec<_>>()}))
 }
 
+/// Join `file` on `server` with the session `token` for command `cmd`: the new session, which
+/// knows the file it opens before the server answers.
+fn join(s: &mut Session, cmd: &str, server: &str, file: &str, token: &str) -> Result<SessionId> {
+    let id = crate::live::start_join(s, cmd, &account_link(server, file, token), None, None, None)?;
+    if let Some(live) = s.live.sessions_mut().find(|l| l.id == id) {
+        live.account = Some((server.to_string(), file.to_string()));
+    }
+    Ok(id)
+}
+
+/// Bring document `uid` (when it is open) to the front: where it is in the tabs.
+fn to_front(s: &mut Session, uid: Option<u64>) -> Option<usize> {
+    let document = uid.and_then(|u| s.docs.iter().position(|d| d.uid == u));
+    if let Some(d) = document {
+        s.active = d;
+    }
+    document
+}
+
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "account.open";
     let server = server_of(s, CMD, p)?;
     let file = req_string(CMD, p, "file")?.trim().to_string();
     let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(CMD, SIGN_IN_FIRST))?;
-    let session = crate::live::start_join(s, CMD, &account_link(&server, &file, &token), None, None, None)?;
-    Ok(json!({"server": server, "file": file, "session": session, "status": "connecting"}))
+    let brief = |session: SessionId, status: &str, document: Option<usize>, open: bool| json!({"server": server, "file": file, "session": session, "status": status, "document": document, "alreadyOpen": open});
+    let this = |l: &&Live| account_file(l).is_some_and(|(at, f)| f == file && crate::online::same_server(&at, &server));
+    // In it already, or on the way: its tab comes to the front (as with `collab.openFile`).
+    let open = s.live.iter().filter(this).find(|l| l.status.active()).map(|l| (l.id, l.status.id(), l.doc_uid));
+    if let Some((id, status, uid)) = open {
+        let document = to_front(s, uid);
+        return Ok(brief(id, status, document, true));
+    }
+    // One that couldn't go on is joined again in its tab, as you are signed in now (what you did
+    // there meanwhile goes out); any other that failed gives way to a new join.
+    let stale: Vec<(SessionId, bool, Option<u64>)> = s.live.iter().filter(this).map(|l| (l.id, l.rejoinable(), l.doc_uid)).collect();
+    let link = account_link(&server, &file, &token);
+    let mut again = None;
+    for (id, rejoinable, uid) in stale {
+        if rejoinable && again.is_none() {
+            let document = to_front(s, uid);
+            crate::live::rejoin(s, CMD, id, &link)?;
+            again = Some((id, document));
+        } else {
+            s.live.end(id);
+        }
+    }
+    let (session, document) = match again {
+        Some(rejoined) => rejoined,
+        None => (join(s, CMD, &server, &file, &token)?, None),
+    };
+    Ok(brief(session, "connecting", document, false))
 }
 
 fn publish(s: &mut Session, p: &Value) -> Result<Value> {
@@ -212,7 +256,7 @@ fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The server's copy opens in a tab of its own, so what anyone changes syncs.
     let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(CMD, SIGN_IN_FIRST))?;
-    crate::live::start_join(s, CMD, &account_link(&server, &file, &token), None, None, None)?;
+    join(s, CMD, &server, &file, &token)?;
     Ok(json!({"server": server, "file": file}))
 }
 
@@ -275,12 +319,32 @@ pub const SERVER_VERSION: &str = "server:";
 
 /// The server and file the active tab was opened from with an account, if it was.
 pub fn active_file(s: &Session) -> Option<(String, String)> {
-    let info = s.live().info.as_ref()?;
+    linked_file(s.live())
+}
+
+/// The server and file session `live` joined with an account, as the server's welcome says.
+fn linked_file(live: &Live) -> Option<(String, String)> {
+    let info = live.info.as_ref()?;
     let query = info.link.split_once('?')?.1;
     let field = |key: &str| query.split('&').find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')).map(str::to_string);
     field("token").filter(|t| t.starts_with(ACCOUNT_TOKEN))?;
     // The session's own address is the server's (the link may name its host only).
     Some((crate::online::plain_server(&info.url), field("file")?))
+}
+
+/// The server and file session `live` opens with an account, if it does: from the start for one
+/// `account.open` or `account.publish` started, else once the server welcomed it.
+pub fn account_file(live: &Live) -> Option<(String, String)> {
+    live.account.clone().or_else(|| linked_file(live))
+}
+
+/// Who you are in the active document's session when it was opened with an account: the name its
+/// server gave you there (the account's, or "<label> for <name>" for an agent token), whatever
+/// Preferences or an AI agent's client call you. `None` in any other session, or none.
+pub fn account_name(s: &Session) -> Option<String> {
+    let live = s.live();
+    account_file(live)?;
+    live.info.as_ref().map(|i| i.name.trim().to_string()).filter(|n| !n.is_empty())
 }
 
 /// The file a history command means: its `server` and `file`, else the active tab's.
@@ -464,7 +528,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.open",
             "Open a file with your account",
-            "{server?, file}  joins the file's session under your account's name, with what it may do there",
+            "{server?, file}  joins the file's session under your account's name, with what it may do there: {server, file, session, status, document, alreadyOpen}; a file open already (or on its way) comes to the front instead (alreadyOpen: true), and one whose session ended is joined again in its tab",
             false,
             open
         ),

@@ -11,7 +11,8 @@ pub struct Admission {
     /// comments, whatever name the hello gave).
     pub account: Option<(u64, String)>,
     /// The account's session (its id): ending it disconnects this join
-    /// ([`AccountHandled::ended`](super::AccountHandled::ended)).
+    /// ([`AccountHandled::ended`](super::AccountHandled::ended),
+    /// [`AccountHandled::agents_ended`](super::AccountHandled::agents_ended)).
     pub session: Option<String>,
 }
 

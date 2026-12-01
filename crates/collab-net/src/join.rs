@@ -158,8 +158,9 @@ pub(crate) enum Next {
 /// What a server refuses for good, whenever you ask: the link, the file or your place in it is
 /// gone, or the two versions can't talk. Anything else a server refuses a session with (it is
 /// busy, a limit was hit, the file couldn't be read just now) may pass, and servers of any version
-/// say so in these words, so a reason not listed here means try again.
-const FINAL_REFUSALS: [&str; 12] = [
+/// say so in these words, so a reason not listed here means try again. A session an account signed
+/// in with that ended (signed out, disabled, a reset password, an ended agent token) is gone too.
+const FINAL_REFUSALS: [&str; 14] = [
     "isn't valid",
     "isn't on the server",
     "was removed from the server",
@@ -172,6 +173,8 @@ const FINAL_REFUSALS: [&str; 12] = [
     "message too large",
     "this version can't read",
     "sent a text message",
+    "you were signed out of this server",
+    "agent token was ended",
 ];
 
 /// Whether `reason`, from a server refusing a session that was live, is for good.
