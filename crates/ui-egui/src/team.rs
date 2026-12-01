@@ -182,7 +182,8 @@ pub fn settle(app: &mut FigApp) {
             continue;
         };
         let this = |l: &&figcraft_engine::live::Live| account_file(l).is_some_and(|(at, f)| f == file && same_server(&at, &server));
-        let state = app.session.live.iter().filter(this).max_by_key(|l| l.id).map(|l| (l.status.active(), l.syncing().then_some(l.doc_uid).flatten()));
+        let state =
+            app.session.live.iter().filter(this).max_by_key(|l| l.id).map(|l| (l.status.active(), l.syncing().then_some(l.doc_uid).flatten()));
         match state {
             // The draft's own tab took the server's copy: it is the file on the server now.
             Some((_, Some(uid))) if uid == c.draft => {

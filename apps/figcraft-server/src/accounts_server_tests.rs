@@ -661,7 +661,8 @@ fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
     let dir = TempDir::new("share-invite");
     let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
     let from = ip("192.0.2.10");
-    let invite = |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
+    let invite =
+        |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
     let make = |store: &mut crate::store::Store, admin: bool, email: &str| {
         let (_, code) = store.accounts().create_invite(admin).unwrap();
         let opened = Backend::open_account(store, from, invite(code, email)).unwrap();
@@ -684,15 +685,24 @@ fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
     assert_eq!(ask(&mut store, dee, &dee_s, set(&file, "vic@example.com", Some(Access::View))), AccountReply::Done, "an editor shares");
     // Vic sees who has access but can't share, and nobody changes the owner.
     assert!(matches!(ask(&mut store, vic, &vic_s, AccountReq::Members { file: file.clone() }), AccountReply::Members(m) if m.len() == 3));
-    let AccountReply::Failed { reason } = ask(&mut store, vic, &vic_s, set(&file, "eve@example.com", Some(Access::View))) else { panic!("a viewer shared") };
+    let AccountReply::Failed { reason } = ask(&mut store, vic, &vic_s, set(&file, "eve@example.com", Some(Access::View))) else {
+        panic!("a viewer shared")
+    };
     assert!(reason.contains("only someone who can edit"), "{reason}");
-    assert!(matches!(ask(&mut store, dee, &dee_s, set(&file, "ada@example.com", Some(Access::View))), AccountReply::Failed { .. }), "the owner stays");
+    assert!(
+        matches!(ask(&mut store, dee, &dee_s, set(&file, "ada@example.com", Some(Access::View))), AccountReply::Failed { .. }),
+        "the owner stays"
+    );
     // An editor who isn't an admin can't invite a new email.
     let AccountReply::Failed { reason } = ask(&mut store, dee, &dee_s, set(&file, "new@example.com", Some(Access::Edit))) else { panic!("invited") };
     assert!(reason.contains("ask an admin"), "{reason}");
     // The admin can: an invite for that email, which brings both files shared with it.
-    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "New@Example.com", Some(Access::Edit))) else { panic!("no invite") };
-    let AccountReply::Invite { code: code2, .. } = ask(&mut store, ada, &ada_s, set(&second, "new@example.com", Some(Access::Comment))) else { panic!("no invite") };
+    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "New@Example.com", Some(Access::Edit))) else {
+        panic!("no invite")
+    };
+    let AccountReply::Invite { code: code2, .. } = ask(&mut store, ada, &ada_s, set(&second, "new@example.com", Some(Access::Comment))) else {
+        panic!("no invite")
+    };
     // Someone else holding a generic invite types that email: they get no files.
     let (_, generic) = store.accounts().create_invite(false).unwrap();
     // The email-bound invite refuses another email.
@@ -703,8 +713,12 @@ fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
     assert!(store.account_files(&taker_user).is_empty(), "a generic invite claims no shared files");
     drop((code, code2));
     // A fresh email: the invite is used by its owner and brings both files.
-    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "grace@example.com", Some(Access::Edit))) else { panic!("no invite") };
-    let AccountReply::Invite { .. } = ask(&mut store, ada, &ada_s, set(&second, "grace@example.com", Some(Access::Comment))) else { panic!("no invite") };
+    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "grace@example.com", Some(Access::Edit))) else {
+        panic!("no invite")
+    };
+    let AccountReply::Invite { .. } = ask(&mut store, ada, &ada_s, set(&second, "grace@example.com", Some(Access::Comment))) else {
+        panic!("no invite")
+    };
     let grace = Backend::open_account(&mut store, from, invite(code, "grace@example.com")).unwrap();
     let grace_user = store.accounts().user(grace.user).unwrap();
     let mut got: Vec<(String, Access)> = store.account_files(&grace_user).into_iter().map(|f| (f.file, f.access)).collect();
