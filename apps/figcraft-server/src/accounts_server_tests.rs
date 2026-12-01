@@ -9,7 +9,7 @@ use figcraft_collab::Replica;
 use figcraft_collab::message::{ACCOUNT_TOKEN, Access, AccountAuth, AccountReply, AccountReq, Admin, AdminReply};
 use figcraft_collab_net::{Endpoint, Invite, NetLimits, manage};
 
-use crate::test_util::{TempDir, config, join, key, live, pump};
+use crate::test_util::{TempDir, config, ip, join, key, live, pump};
 
 fn ask(endpoint: &Endpoint, auth: AccountAuth, reqs: Vec<AccountReq>) -> Result<(AccountReply, Vec<AccountReply>), String> {
     manage::account(endpoint, auth, reqs, &NetLimits::default(), Duration::from_secs(10))
@@ -544,4 +544,109 @@ fn password_strikes_count_per_account_address_and_overall() {
     assert!(abuse.account_locked("dee@example.com", attacker, later).is_none() && abuse.password_address_locked(sprayer, later).is_none());
     abuse.forgive_account("ada@example.com");
     assert!(abuse.account_locked("ada@example.com", home, now).is_none(), "a reset ends the lockout");
+}
+
+/// Wrong passwords for `account` from `ip` as the server counts them: refused without counting once
+/// the account is locked there. Whether the try was counted.
+fn guess(abuse: &mut crate::abuse::Abuse, ip: std::net::IpAddr, account: &str, now: std::time::Instant) -> bool {
+    if abuse.account_locked(account, ip, now).is_some() {
+        return false;
+    }
+    abuse.password_tried(ip, account, false, now);
+    true
+}
+
+/// Guessing `account` from many IPv4 addresses, a few each, until it is locked everywhere.
+fn lock_everywhere(abuse: &mut crate::abuse::Abuse, account: &str, now: std::time::Instant) {
+    use crate::abuse::{WRONG_PASSWORDS, WRONG_PASSWORDS_PER_ACCOUNT};
+    let per = WRONG_PASSWORDS - 1;
+    for n in 0..WRONG_PASSWORDS_PER_ACCOUNT.div_ceil(per) {
+        let [.., c, d] = n.to_be_bytes();
+        for _ in 0..per {
+            guess(abuse, std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 9, c, d)), account, now);
+        }
+    }
+}
+
+/// Guessing spread over many addresses locks an account everywhere except where it signed in
+/// lately: there the person keeps signing in (their own typos still lock them there for a while),
+/// a reset keeps those addresses, and one unused for longer than `KNOWN_FOR` is new again.
+#[test]
+fn addresses_an_account_signed_in_from_stay_open_when_it_is_locked_everywhere() {
+    use crate::abuse::{Abuse, AbuseConfig, KNOWN_FOR, WRONG_PASSWORDS};
+    let mut abuse = Abuse::new(AbuseConfig { open: true, connects_per_minute: 30, publishes_per_hour: 10, messages_per_second: 200 });
+    let ip = |s: &str| -> std::net::IpAddr { s.parse().unwrap() };
+    let (home, cafe, stranger) = (ip("192.0.2.44"), ip("2001:db8:1:2::9"), ip("198.51.100.1"));
+    let now = std::time::Instant::now();
+    abuse.password_tried(home, "dee@example.com", true, now);
+    abuse.signed_in("dee@example.com", cafe, now);
+    lock_everywhere(&mut abuse, "dee@example.com", now);
+    lock_everywhere(&mut abuse, "ada@example.com", now);
+    assert!(abuse.account_locked("dee@example.com", stranger, now).is_some(), "an address new to the account is locked");
+    assert!(abuse.account_locked("dee@example.com", home, now).is_none(), "Dee still signs in at home");
+    assert!(abuse.account_locked("dee@example.com", ip("2001:db8:1:ff::1"), now).is_none(), "and anywhere in the café's /48");
+    assert!(abuse.account_locked("ada@example.com", home, now).is_some(), "an address is known to the accounts signed in there lately only");
+    // Dee's own typos at home still lock her there.
+    for _ in 0..WRONG_PASSWORDS {
+        abuse.password_tried(home, "dee@example.com", false, now);
+    }
+    assert!(abuse.account_locked("dee@example.com", home, now).is_some(), "the lock per address applies at known addresses too");
+    // A reset ends the locks and keeps her addresses known.
+    abuse.forgive_account("dee@example.com");
+    lock_everywhere(&mut abuse, "dee@example.com", now);
+    assert!(abuse.account_locked("dee@example.com", home, now).is_none() && abuse.account_locked("dee@example.com", stranger, now).is_some());
+    // Unused for longer than KNOWN_FOR, home is new again.
+    let later = now + KNOWN_FOR + Duration::from_secs(1);
+    lock_everywhere(&mut abuse, "dee@example.com", later);
+    assert!(abuse.account_locked("dee@example.com", home, later).is_some(), "home unused for long is locked like any address");
+}
+
+/// For an account, an IPv6 /48 is one address: guesses from its /64s count together toward the lock
+/// there, so one customer's many /64s don't add up to the lock everywhere.
+#[test]
+fn an_ipv6_48_is_one_address_to_an_account() {
+    use crate::abuse::{Abuse, AbuseConfig, WRONG_PASSWORDS};
+    let mut abuse = Abuse::new(AbuseConfig { open: true, connects_per_minute: 30, publishes_per_hour: 10, messages_per_second: 200 });
+    let in_48 = |n: u16| std::net::IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x77, n, 0, 0, 0, 1));
+    let now = std::time::Instant::now();
+    // 30 /64s with 4 tries each: only the first WRONG_PASSWORDS are counted, then the /48 is locked.
+    let counted = (0..30).flat_map(|n| [n; 4]).filter(|&n| guess(&mut abuse, in_48(n), "dee@example.com", now)).count();
+    assert_eq!(counted, WRONG_PASSWORDS as usize, "tries from any of the /48's /64s count together");
+    assert!(abuse.account_locked("dee@example.com", in_48(4000), now).is_some(), "the whole /48 is locked");
+    assert!(abuse.account_locked("dee@example.com", "2001:db8:78::1".parse().unwrap(), now).is_none(), "the next /48 isn't");
+    assert!(abuse.account_locked("dee@example.com", "192.0.2.44".parse().unwrap(), now).is_none(), "nor is the account everywhere");
+}
+
+/// Through the server's sign-in: the address an account was made from (its invite) and the one a
+/// reset code was used from keep signing in after guessing from many addresses locks it everywhere.
+#[test]
+fn invite_and_reset_addresses_keep_signing_in_when_locked_everywhere() {
+    use figcraft_collab_net::hub::Backend;
+    let dir = TempDir::new("known-addresses");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    let (home, laptop, stranger) = (ip("192.0.2.44"), ip("2001:db8:5:6::7"), ip("203.0.113.50"));
+    let invite =
+        |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
+    let (_, code) = store.accounts().create_invite(true).unwrap();
+    let ada = Backend::open_account(&mut store, ip("198.51.100.2"), invite(code, "ada@example.com")).unwrap().user;
+    let (_, code) = store.accounts().create_invite(false).unwrap();
+    let dee = Backend::open_account(&mut store, home, invite(code, "dee@example.com")).unwrap().user;
+    let (reset, _) = store.accounts().reset_code(ada, dee).unwrap();
+    Backend::open_account(&mut store, laptop, AccountAuth::Reset { code: reset, password: "dee's new password".into() }).unwrap();
+    // Guesses from many addresses, a few each, lock Dee everywhere ...
+    let per = crate::abuse::WRONG_PASSWORDS - 1;
+    for n in 0..crate::abuse::WRONG_PASSWORDS_PER_ACCOUNT.div_ceil(per) {
+        let [.., c, d] = n.to_be_bytes();
+        let from = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 9, c, d));
+        for _ in 0..per {
+            let wrong = AccountAuth::Password { email: "dee@example.com".into(), password: "a guess".into() };
+            assert!(Backend::open_account(&mut store, from, wrong).is_err());
+        }
+    }
+    let right = || AccountAuth::Password { email: "dee@example.com".into(), password: "dee's new password".into() };
+    let Err(why) = Backend::open_account(&mut store, stranger, right()) else { panic!("a new address is locked") };
+    assert!(why.contains("too many wrong passwords for this account"), "{why}");
+    // ... but where she made her account and where she reset her password, she still signs in.
+    assert!(Backend::open_account(&mut store, home, right()).is_ok(), "the invite's address");
+    assert!(Backend::open_account(&mut store, ip("2001:db8:5:99::1"), right()).is_ok(), "the reset's /48");
 }

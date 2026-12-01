@@ -19,6 +19,16 @@
 //! lock the colleagues behind the same office address. An address is locked only after
 //! [`WRONG_PASSWORDS_PER_ADDRESS`] for any accounts, and an account everywhere only after
 //! [`WRONG_PASSWORDS_PER_ACCOUNT`] from all addresses together (guessing spread over many).
+//!
+//! That "everywhere" leaves out the addresses the account signed in from in the last [`KNOWN_FOR`]:
+//! otherwise anyone with a few dozen addresses could lock a person out on purpose. During such an
+//! attack the person keeps signing in from home or the office (where their own [`WRONG_PASSWORDS`]
+//! still lock them for a while), and only addresses new to the account are locked.
+//!
+//! For an account, an address counts as its [`account_block`]: an IPv4 address, or the IPv6 /48 it
+//! is in. One provider's allocation holds thousands of /64s; counted apart, each would bring its own
+//! [`WRONG_PASSWORDS`], so one customer could act as thousands of addresses. Per address, the limits
+//! stay with [`ip_blocks`] (a /64, and its /56 and /48 with 2 and 4 times as many).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -68,8 +78,12 @@ pub const WRONG_PASSWORDS_PER_ADDRESS: u32 = 50;
 /// Wrong passwords in a row for one account from all addresses together that lock it everywhere
 /// (an admin's reset ends it): only guessing spread over many addresses gets there.
 pub const WRONG_PASSWORDS_PER_ACCOUNT: u32 = 100;
-/// Most accounts, and accounts at an address, whose wrong passwords are remembered.
+/// Most accounts, and accounts at an address, whose wrong passwords are remembered; also most
+/// accounts at an address remembered as signed in there.
 pub const MAX_ACCOUNTS: usize = 10_000;
+/// How long an address an account signed in from stays known to it: there, the lockout after
+/// [`WRONG_PASSWORDS_PER_ACCOUNT`] doesn't apply.
+pub const KNOWN_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The rates (see the server's settings).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,8 +173,10 @@ pub struct Abuse {
     /// Wrong passwords per account (its email as accounts compare it) from all addresses, and when
     /// last tried.
     accounts: HashMap<String, (Strikes, Instant)>,
-    /// Wrong passwords per account from one address (its own block: an IPv4 address or IPv6 /64).
+    /// Wrong passwords per account from one address (its [`account_block`]).
     at: HashMap<(String, Block), (Strikes, Instant)>,
+    /// When each account last signed in from an address (its [`account_block`]).
+    known: HashMap<(String, Block), Instant>,
     /// Publishing without the key, everyone together.
     publishes: Bucket,
     /// Wrong join codes, everyone together.
@@ -175,19 +191,40 @@ fn bucket(n: f64, period: f64) -> Bucket {
 impl Abuse {
     pub fn new(cfg: AbuseConfig) -> Self {
         let publishes = bucket(f64::from(cfg.publishes_per_hour) * PUBLISHES_ALL, 3600.0);
-        let (accounts, at) = (HashMap::new(), HashMap::new());
-        Self { cfg, table: HashMap::new(), accounts, at, publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
+        let (accounts, at, known) = (HashMap::new(), HashMap::new(), HashMap::new());
+        Self { cfg, table: HashMap::new(), accounts, at, known, publishes, wrong_codes: bucket(WRONG_CODES_PER_HOUR, 3600.0) }
     }
 
     /// How long `account` (an email, compared as accounts compare it) is still locked out after
-    /// wrong passwords for someone at `ip`, if it is: from that address, or everywhere.
+    /// wrong passwords for someone at `ip`, if it is: from that address, or everywhere unless the
+    /// account signed in from that address within [`KNOWN_FOR`].
     pub fn account_locked(&self, account: &str, ip: IpAddr, now: Instant) -> Option<Duration> {
-        let here = self.at.get(&(account.to_string(), own_block(ip))).and_then(|(s, _)| s.left(now));
+        let key = (account.to_string(), account_block(ip));
+        let here = self.at.get(&key).and_then(|(s, _)| s.left(now));
+        if self.known.get(&key).is_some_and(|&at| now.saturating_duration_since(at) <= KNOWN_FOR) {
+            return here;
+        }
         let everywhere = self.accounts.get(account).and_then(|(s, _)| s.left(now));
         here.max(everywhere)
     }
 
+    /// `account` signed in from `ip` (with its password, an invite or a reset code): the address is
+    /// known to it for [`KNOWN_FOR`]. At most [`MAX_ACCOUNTS`] are kept: when full, the half signed in
+    /// longest ago is forgotten.
+    pub fn signed_in(&mut self, account: &str, ip: IpAddr, now: Instant) {
+        let key = (account.to_string(), account_block(ip));
+        if !self.known.contains_key(&key) && self.known.len() >= MAX_ACCOUNTS {
+            let mut at: Vec<Instant> = self.known.values().copied().collect();
+            at.sort_unstable();
+            if let Some(&cut) = at.get(at.len() / 2) {
+                self.known.retain(|_, t| *t > cut);
+            }
+        }
+        self.known.insert(key, now);
+    }
+
     /// Clears `account`'s wrong passwords and lockouts (it chose a new password with a reset code).
+    /// The addresses it signed in from stay known: they are the person's, not the guesser's.
     pub fn forgive_account(&mut self, account: &str) {
         self.accounts.remove(account);
         self.at.retain(|(a, _), _| a.as_str() != account);
@@ -201,7 +238,8 @@ impl Abuse {
     /// `ip` tried a password for `account`, right (`ok`) or wrong. A wrong one counts toward the
     /// account's lockout at that address ([`WRONG_PASSWORDS`]) and everywhere
     /// ([`WRONG_PASSWORDS_PER_ACCOUNT`]), the address's ([`WRONG_PASSWORDS_PER_ADDRESS`]) and
-    /// everyone's ([`WRONG_CODES_PER_HOUR`]); a right one clears the account's counts only.
+    /// everyone's ([`WRONG_CODES_PER_HOUR`]); a right one clears the account's counts only and makes
+    /// the address known to the account ([`Abuse::signed_in`]).
     pub fn password_tried(&mut self, ip: IpAddr, account: &str, ok: bool, now: Instant) {
         if !ok {
             self.wrong_codes.take(now);
@@ -210,8 +248,11 @@ impl Abuse {
             let a = self.address(k, f64::from(times), now);
             a.passwords.tried(ok, false, WRONG_PASSWORDS_PER_ADDRESS.saturating_mul(times), PASSWORD_LOCKOUT, now);
         }
-        strike(&mut self.at, (account.to_string(), own_block(ip)), ok, WRONG_PASSWORDS, now);
+        strike(&mut self.at, (account.to_string(), account_block(ip)), ok, WRONG_PASSWORDS, now);
         strike(&mut self.accounts, account.to_string(), ok, WRONG_PASSWORDS_PER_ACCOUNT, now);
+        if ok {
+            self.signed_in(account, ip, now);
+        }
     }
 
     /// How long `ip` is still locked out of join codes (in any block it is in), if it is.
@@ -338,9 +379,11 @@ impl Abuse {
     }
 }
 
-/// The block an address is itself (an IPv4 address, or an IPv6 /64): the narrowest of [`ip_blocks`].
-fn own_block(ip: IpAddr) -> Block {
-    ip_blocks(ip).first().map_or((ip, 128), |(b, _)| *b)
+/// The block an address counts as for an account's wrong passwords and known addresses: an IPv4
+/// address, or the IPv6 /48 it is in (the widest of [`ip_blocks`]), so one IPv6 customer's thousands
+/// of /64s are one address to an account.
+pub fn account_block(ip: IpAddr) -> Block {
+    ip_blocks(ip).last().map_or((ip, 128), |(b, _)| *b)
 }
 
 /// Counts a password try in `table` under `key` toward `limit` (a right one clears the count), at
