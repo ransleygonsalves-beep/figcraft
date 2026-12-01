@@ -80,9 +80,9 @@ fn files_open_to_the_accounts_they_are_shared_with() {
     pump(&mut [&mut ada, &mut dee], "both in", |s| live(s[0]) && live(s[1]) && s[0].live().peers.len() == 1);
     assert_eq!(ada.live().peers.values().next().map(|p| p.name.as_str()), Some("Dee Signer"), "the account's name, not the app's");
     assert_eq!(dee.live_summary()["access"], "edit");
-    // Only the owner or an admin manages who may open it.
+    // Anyone who may open it sees who else may.
     let theirs = ask(&endpoint, AccountAuth::Session { token: designer_token.clone() }, vec![AccountReq::Members { file: file.clone() }]);
-    assert!(matches!(theirs.unwrap().1[0], AccountReply::Failed { .. }));
+    assert!(matches!(&theirs.unwrap().1[0], AccountReply::Members(m) if m.len() == 2));
     // No longer shared: they are disconnected.
     assert_eq!(set(None), AccountReply::Done);
     pump(&mut [&mut ada, &mut dee], "Dee leaving", |s| !live(s[1]) && s[0].live().peers.is_empty());
@@ -649,4 +649,67 @@ fn invite_and_reset_addresses_keep_signing_in_when_locked_everywhere() {
     // ... but where she made her account and where she reset her password, she still signs in.
     assert!(Backend::open_account(&mut store, home, right()).is_ok(), "the invite's address");
     assert!(Backend::open_account(&mut store, ip("2001:db8:5:99::1"), right()).is_ok(), "the reset's /48");
+}
+
+/// Sharing as in Figma: anyone who may edit a file shares it (never changing its owner), a viewer
+/// can't, and everyone with access sees who else has it. An admin sharing with an email that has no
+/// account makes an invite only that email can use, and its account gets every file shared with it
+/// meanwhile; another invite used with that email gets none of them.
+#[test]
+fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
+    use figcraft_collab_net::hub::Backend;
+    let dir = TempDir::new("share-invite");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    let from = ip("192.0.2.10");
+    let invite = |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
+    let make = |store: &mut crate::store::Store, admin: bool, email: &str| {
+        let (_, code) = store.accounts().create_invite(admin).unwrap();
+        let opened = Backend::open_account(store, from, invite(code, email)).unwrap();
+        (opened.user, opened.session)
+    };
+    let (ada, ada_s) = make(&mut store, true, "ada@example.com");
+    let (dee, dee_s) = make(&mut store, false, "dee@example.com");
+    let (vic, vic_s) = make(&mut store, false, "vic@example.com");
+    let (_, _) = make(&mut store, false, "eve@example.com");
+    let snapshot = Replica::new(figcraft_doc::Document::new("Plan")).snapshot().unwrap();
+    let ada_user = store.accounts().user(ada).unwrap();
+    let file = store.publish_account(&ada_user, "Plan", &snapshot).unwrap();
+    let second = store.publish_account(&ada_user, "Moodboard", &snapshot).unwrap();
+    let ask = |store: &mut crate::store::Store, user: u64, session: &str, req: AccountReq| {
+        Backend::account(store, from, user, session, req, &|_: &str| None).reply
+    };
+    let set = |file: &str, email: &str, access: Option<Access>| AccountReq::SetMember { file: file.into(), email: email.into(), access };
+    // Ada (owner) makes Dee an editor; Dee shares on with Vic as a viewer.
+    assert_eq!(ask(&mut store, ada, &ada_s, set(&file, "dee@example.com", Some(Access::Edit))), AccountReply::Done);
+    assert_eq!(ask(&mut store, dee, &dee_s, set(&file, "vic@example.com", Some(Access::View))), AccountReply::Done, "an editor shares");
+    // Vic sees who has access but can't share, and nobody changes the owner.
+    assert!(matches!(ask(&mut store, vic, &vic_s, AccountReq::Members { file: file.clone() }), AccountReply::Members(m) if m.len() == 3));
+    let AccountReply::Failed { reason } = ask(&mut store, vic, &vic_s, set(&file, "eve@example.com", Some(Access::View))) else { panic!("a viewer shared") };
+    assert!(reason.contains("only someone who can edit"), "{reason}");
+    assert!(matches!(ask(&mut store, dee, &dee_s, set(&file, "ada@example.com", Some(Access::View))), AccountReply::Failed { .. }), "the owner stays");
+    // An editor who isn't an admin can't invite a new email.
+    let AccountReply::Failed { reason } = ask(&mut store, dee, &dee_s, set(&file, "new@example.com", Some(Access::Edit))) else { panic!("invited") };
+    assert!(reason.contains("ask an admin"), "{reason}");
+    // The admin can: an invite for that email, which brings both files shared with it.
+    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "New@Example.com", Some(Access::Edit))) else { panic!("no invite") };
+    let AccountReply::Invite { code: code2, .. } = ask(&mut store, ada, &ada_s, set(&second, "new@example.com", Some(Access::Comment))) else { panic!("no invite") };
+    // Someone else holding a generic invite types that email: they get no files.
+    let (_, generic) = store.accounts().create_invite(false).unwrap();
+    // The email-bound invite refuses another email.
+    let wrong = Backend::open_account(&mut store, from, invite(code.clone(), "other@example.com"));
+    assert!(wrong.is_err_and(|e| e.contains("another email")));
+    let taker = Backend::open_account(&mut store, from, invite(generic, "new@example.com")).unwrap();
+    let taker_user = store.accounts().user(taker.user).unwrap();
+    assert!(store.account_files(&taker_user).is_empty(), "a generic invite claims no shared files");
+    drop((code, code2));
+    // A fresh email: the invite is used by its owner and brings both files.
+    let AccountReply::Invite { code, .. } = ask(&mut store, ada, &ada_s, set(&file, "grace@example.com", Some(Access::Edit))) else { panic!("no invite") };
+    let AccountReply::Invite { .. } = ask(&mut store, ada, &ada_s, set(&second, "grace@example.com", Some(Access::Comment))) else { panic!("no invite") };
+    let grace = Backend::open_account(&mut store, from, invite(code, "grace@example.com")).unwrap();
+    let grace_user = store.accounts().user(grace.user).unwrap();
+    let mut got: Vec<(String, Access)> = store.account_files(&grace_user).into_iter().map(|f| (f.file, f.access)).collect();
+    got.sort();
+    let mut want = vec![(file.clone(), Access::Edit), (second.clone(), Access::Comment)];
+    want.sort();
+    assert_eq!(got, want);
 }

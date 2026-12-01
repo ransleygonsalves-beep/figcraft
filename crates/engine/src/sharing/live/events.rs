@@ -382,7 +382,10 @@ impl Session {
         };
         let mut merged = None;
         let Some(live) = self.live.sessions.get(&id) else { return };
-        let existing = live.doc_uid.filter(|u| self.docs.iter().any(|d| d.uid == *u));
+        // A published draft takes the server's copy in place only while it holds what was sent:
+        // with edits made meanwhile it stays as it is, and the server's copy opens beside it.
+        let unchanged = |d: &DocState| live.adopt.as_ref().is_none_or(|sent| Arc::ptr_eq(&d.doc, sent));
+        let existing = live.doc_uid.filter(|u| self.docs.iter().any(|d| d.uid == *u && unchanged(d)));
         let (uid, synced) = match (live.role(), existing) {
             (Some(Role::Host), Some(uid)) => {
                 if let Some(ds) = self.docs.iter_mut().find(|d| d.uid == uid) {
@@ -430,6 +433,9 @@ impl Session {
             }
             _ => return,
         };
+        if let Some(l) = self.live.sessions.get_mut(&id) {
+            l.adopt = None;
+        }
         // A view or comment link: the editing tools are off.
         if let Some(why) = limited_by(client.access())
             && self.tab() == Some(uid)

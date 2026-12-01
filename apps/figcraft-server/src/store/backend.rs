@@ -431,6 +431,10 @@ impl Backend for Store {
                 let signed = self.accounts.redeem(&code, &email, &name, &password)?;
                 // Where the person made their account is theirs: a lockout everywhere spares it.
                 self.abuse.signed_in(&signed.user.email, ip, std::time::Instant::now());
+                // The files shared with their email before they had an account are theirs now.
+                for file in self.grant_shares(signed.user.id, &signed.shares) {
+                    self.audit.note("member_changed", Some(signed.user.id), Some(ip), json!({"file": file, "via": "invite"}));
+                }
                 (signed, "invite")
             }
             AccountAuth::Reset { code, password } => {
@@ -494,9 +498,14 @@ impl Backend for Store {
             }
             AccountReq::Members { file } => self.members(&me, &file).map_or_else(failed, |m| AccountReply::Members(m).into()),
             AccountReq::SetMember { file, email, access } => match self.set_member(&me, &file, &email, access) {
-                Ok(()) => {
+                Ok(super::members::Shared::Member) => {
                     audit(self, "member_changed", json!({"file": file, "member": clip_email(&email), "access": access.map_or("none", Access::id)}));
                     AccountHandled { members_changed: vec![file], ..AccountReply::Done.into() }
+                }
+                // No account with that email: an invite for it, which the sharer sends on.
+                Ok(super::members::Shared::Invited { id, code }) => {
+                    audit(self, "invite_made", json!({"invite": id, "admin": false, "file": file, "member": clip_email(&email)}));
+                    AccountReply::Invite { id, code }.into()
                 }
                 Err(e) => failed(e),
             },

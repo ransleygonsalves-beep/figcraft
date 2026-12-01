@@ -108,6 +108,13 @@ struct Invite {
     admin: bool,
     created: u64,
     expires: u64,
+    /// Made by sharing a file with an email that had no account: only that email makes an
+    /// account with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    /// The files shared with that email meanwhile: its account gets them once it is made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shares: Vec<(String, Access)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +175,9 @@ pub struct Signed {
     /// Its id (the token's hash).
     pub session: String,
     pub user: AccountUser,
+    /// The files shared with the account's email before it was made (by its invite): the file
+    /// and the access, for the store to grant ([`crate::store::Store::grant_shares`]).
+    pub shares: Vec<(String, Access)>,
 }
 
 impl Accounts {
@@ -384,7 +394,7 @@ impl Accounts {
             k.sessions.push(SessionRec { hash: s, user, created: t, used: t, agent: None });
             Ok(())
         })?;
-        Ok(Signed { token, session, user: shown })
+        Ok(Signed { token, session, user: shown, shares: Vec::new() })
     }
 
     /// End the session `session` (its id).
@@ -406,7 +416,31 @@ impl Accounts {
             if k.invites.len() >= MAX_INVITES {
                 return Err(format!("there are {MAX_INVITES} invites not used yet: withdraw some first"));
             }
-            k.invites.push(Invite { id: i, hash: h, admin, created: t, expires: t + INVITE_SECS });
+            k.invites.push(Invite { id: i, hash: h, admin, created: t, expires: t + INVITE_SECS, email: None, shares: Vec::new() });
+            Ok(())
+        })?;
+        Ok((id, code))
+    }
+
+    /// An invite for `email`, which has no account yet, made by sharing `file` with it (`access`):
+    /// its id and code. Only `email` makes an account with it, and that account gets the file, and
+    /// every other file shared with `email` while it had none.
+    pub fn create_share_invite(&mut self, email: &str, file: &str, access: Access) -> Result<(String, String), String> {
+        let email = check_email(email)?;
+        if self.kept.users.iter().any(|u| u.email == email) {
+            return Err("there is already an account with that email".into());
+        }
+        let code = figcraft_collab_net::token::secret()?;
+        let id = figcraft_collab_net::token::file_id()?;
+        let t = now();
+        let (h, i) = (hash(&code), id.clone());
+        self.change(|k| {
+            k.invites.retain(|x| x.expires > t);
+            if k.invites.len() >= MAX_INVITES {
+                return Err(format!("there are {MAX_INVITES} invites not used yet: withdraw some first"));
+            }
+            let shares = vec![(file.to_string(), access)];
+            k.invites.push(Invite { id: i, hash: h, admin: false, created: t, expires: t + INVITE_SECS, email: Some(email), shares });
             Ok(())
         })?;
         Ok((id, code))
@@ -446,6 +480,9 @@ impl Accounts {
             return Err("give your name: it shows on your cursor and comments".into());
         }
         check_password(password)?;
+        if invite.email.as_ref().is_some_and(|for_email| *for_email != email) {
+            return Err("this invite is for another email address: use the one it was sent to".into());
+        }
         if self.kept.users.iter().any(|u| u.email == email) {
             return Err("there is already an account with that email: sign in instead".into());
         }
@@ -453,15 +490,23 @@ impl Accounts {
             return Err(format!("this server keeps at most {MAX_USERS} accounts"));
         }
         let password = hash_password(password)?;
-        let id = self.change(|k| {
+        let (id, shares) = self.change(|k| {
             k.next_id = k.next_id.max(k.users.iter().map(|u| u.id).max().unwrap_or(0)) + 1;
             let id = k.next_id;
-            k.users.push(User { id, email, name, password, admin: invite.admin, disabled: false, created: t });
-            k.invites.retain(|i| i.id != invite.id);
-            Ok(id)
+            // An invite sent to this email brings every file shared with it while it had no
+            // account (those invites are used up too). Any other invite brings none: whoever
+            // holds one can't claim files by typing someone else's email.
+            let for_me = invite.email.is_some();
+            let mine = |i: &Invite| i.id == invite.id || (for_me && i.email.as_deref() == Some(email.as_str()));
+            let shares: Vec<(String, Access)> = k.invites.iter().filter(|i| mine(i) && i.expires > t).flat_map(|i| i.shares.clone()).collect();
+            k.users.push(User { id, email: email.clone(), name, password, admin: invite.admin, disabled: false, created: t });
+            k.invites.retain(|i| !mine(i));
+            Ok((id, shares))
         })?;
-        log::info!("event=account_made user={id} admin={}", invite.admin);
-        self.new_session(id)
+        log::info!("event=account_made user={id} admin={} shares={}", invite.admin, shares.len());
+        let mut signed = self.new_session(id)?;
+        signed.shares = shares;
+        Ok(signed)
     }
 
     pub fn users(&self) -> Vec<AccountUser> {

@@ -275,7 +275,7 @@ fn the_share_popover_shares_by_email_and_offers_no_join_codes() {
     }
     let s = texts_now(&mut u);
     assert!(has_text(&s, "Share by email"));
-    assert!(has_text(&s, "Ada (ada@example.com) · Owner"), "who has access, from the server");
+    assert!(has_text(&s, "Ada (ada@example.com)") && has_text(&s, "Owner"), "who has access, from the server");
     assert!(asked(&script, |r| matches!(r, AccountReq::Members { file } if file == "f1")) >= 1);
     for code in ["Start sharing", "Join with a code", "Leave session"] {
         assert!(!has_text(&s, code), "no {code:?} in team mode");
@@ -283,9 +283,7 @@ fn the_share_popover_shares_by_email_and_offers_no_join_codes() {
     u.app.ui.team.share.email = "grace@example.com".into();
     let s = texts_now(&mut u);
     click(&mut u, text_center(&s, "Add"));
-    let shared = |r: &AccountReq| {
-        matches!(r, AccountReq::SetMember { file, email, access: Some(Access::Edit) } if file == "f1" && email == "grace@example.com")
-    };
+    let shared = |r: &AccountReq| matches!(r, AccountReq::SetMember { file, email, access: Some(Access::Edit) } if file == "f1" && email == "grace@example.com");
     assert_eq!(asked(&script, shared), 1);
     assert_eq!(toast(&u), "Shared with grace@example.com");
     assert!(u.app.ui.team.share.email.is_empty(), "the field is ready for the next one");

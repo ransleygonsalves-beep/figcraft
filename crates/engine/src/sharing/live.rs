@@ -147,6 +147,10 @@ pub struct Live {
     /// The server and file you opened with your account (`account.open`, `account.publish`), from
     /// the start: opening it again finds this session (see [`crate::accounts::account_file`]).
     pub account: Option<(String, String)>,
+    /// A draft published to your account (`account.publish`) as it was sent: its tab takes the
+    /// server's copy in place when it still holds this design; one changed meanwhile keeps its
+    /// changes and the server's copy opens beside it.
+    pub adopt: Option<Arc<Document>>,
 }
 
 /// What's kept of a session you joined once it can't go on by itself. The tab stays yours to work
