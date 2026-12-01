@@ -283,9 +283,7 @@ fn the_share_popover_shares_by_email_and_offers_no_join_codes() {
     u.app.ui.team.share.email = "grace@example.com".into();
     let s = texts_now(&mut u);
     click(&mut u, text_center(&s, "Add"));
-    let shared = |r: &AccountReq| {
-        matches!(r, AccountReq::SetMember { file, email, access: Some(Access::Edit) } if file == "f1" && email == "grace@example.com")
-    };
+    let shared = |r: &AccountReq| matches!(r, AccountReq::SetMember { file, email, access: Some(Access::Edit) } if file == "f1" && email == "grace@example.com");
     assert_eq!(asked(&script, shared), 1);
     assert_eq!(toast(&u), "Shared with grace@example.com");
     assert!(u.app.ui.team.share.email.is_empty(), "the field is ready for the next one");
