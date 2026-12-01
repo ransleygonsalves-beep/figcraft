@@ -187,6 +187,7 @@ fn a_new_file_goes_to_the_teams_server_and_one_live_tab_is_left() {
     u.app.ui.home = false;
     assert_eq!(asked(&script, publishes), 1, "the new file is sent at once");
     assert_eq!(u.app.session.docs.len(), 1, "the draft stays until the server's copy is open");
+    u.frame(vec![]); // a new overlay is measured on its first frame and shown from the next
     assert!(has_text(&texts_now(&mut u), "Creating on your team's server…"), "it says so meanwhile");
     arrives(&mut u, &script);
     assert_eq!(u.app.session.docs.len(), 1, "the draft closed: one tab");

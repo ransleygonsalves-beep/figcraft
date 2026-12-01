@@ -508,8 +508,11 @@ pub enum TabClose {
 /// question ([`confirm_close_tab`]).
 pub(crate) fn ask_close_tab(app: &mut FigApp, i: usize) {
     let Some(d) = app.session.docs.get(i) else { return };
-    // A live file on the team's server has its edits there already: it closes without asking.
-    if d.is_dirty() && d.branch_of.is_none() && !crate::team::on_server(app, d.uid) {
+    // A live file on the team's server has its edits there already: it closes without asking
+    // (forced: `file.close` would otherwise refuse its unsaved changes and ask after all).
+    if crate::team::on_server(app, d.uid) {
+        app.run("file.close", json!({"index": i, "force": true}));
+    } else if d.is_dirty() && d.branch_of.is_none() {
         app.ui.find = None;
         app.ui.close_tab = Some(TabClose::Ask(d.uid));
     } else {
@@ -554,9 +557,9 @@ pub(crate) fn confirm_close_tab(app: &mut FigApp, ctx: &Context) {
     let dirty = app.session.docs.get(i).is_some_and(DocState::is_dirty) && !crate::team::on_server(app, uid);
     match step {
         TabClose::Ask(_) if !dirty => {
-            // Saved meanwhile: nothing is lost by closing.
+            // Saved meanwhile, or every edit is on the team's server now: nothing is lost by closing.
             app.ui.close_tab = None;
-            app.run("file.close", json!({"index": i}));
+            app.run("file.close", json!({"index": i, "force": crate::team::on_server(app, uid)}));
         }
         TabClose::Ask(_) => {
             let names: Vec<String> = app.session.docs.get(i).map(|d| d.doc.name.clone()).into_iter().collect();
