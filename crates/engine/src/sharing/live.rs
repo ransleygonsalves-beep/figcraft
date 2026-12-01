@@ -70,8 +70,8 @@ mod types;
 use host::unavailable;
 pub use host::{MAX_REPORT, hosting_json};
 pub(crate) use host::{clean_shared, share_answer};
-pub(crate) use join::start_join;
 pub use join::{can_remove_people, specs};
+pub(crate) use join::{rejoin, start_join};
 pub use types::{
     Bind, DEFAULT_SERVER, Event, HostOptions, LiveLink, MAX_NAME, MAX_PEERS, MAX_SELECTION, NO_HOSTING, NO_SESSION, NetReply, NetRequest, ONLINE_OFF,
     PEOPLE, PageInfo, PublishOptions, Published, Role, SessionId, SessionInfo, Share, Shared, SharedLink, Status, TOO_LARGE_TO_JOIN, Via, WayIn,
@@ -144,6 +144,9 @@ pub struct Live {
     branch_bases: BTreeSet<String>,
     /// You were in this session and aren't now: what joining it again takes (`collab.reconnect`).
     stranded: Option<Stranded>,
+    /// The server and file you opened with your account (`account.open`, `account.publish`), from
+    /// the start: opening it again finds this session (see [`crate::accounts::account_file`]).
+    pub account: Option<(String, String)>,
 }
 
 /// What's kept of a session you joined once it can't go on by itself. The tab stays yours to work
@@ -183,7 +186,7 @@ impl Live {
 
     /// Back to no session, still shown on its tab (a failure's reason stays there).
     fn reset(&mut self) {
-        *self = Live { id: self.id, tab: self.tab, ..Live::default() };
+        *self = Live { id: self.id, tab: self.tab, account: self.account.take(), ..Live::default() };
     }
 
     /// Remember what joining this session again takes, if it is one you joined (see [`Stranded`]).
@@ -208,6 +211,7 @@ impl Live {
             published: self.published.take(),
             share: self.share.take(),
             stranded: Some(held),
+            account: self.account.take(),
             ..Live::default()
         };
     }
