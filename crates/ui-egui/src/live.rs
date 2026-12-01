@@ -922,8 +922,12 @@ fn start_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
             tr("You're signed in to this server: publish the file as yours, then share it with people from Home, under Online."),
             t.text_secondary,
         );
-        if widgets::button(ui, tr("Publish to your server"), true, true).clicked() {
-            app.run("account.publish", serde_json::json!({"server": server}));
+        // In the background, as the other account requests: the browser can't wait for a server's
+        // answer in the middle of a frame (`run` there says publishing needs the desktop app).
+        let busy = app.session.waiting_for("account.publish");
+        if widgets::button(ui, if busy { tr("Publishing…") } else { tr("Publish to your server") }, true, !busy).clicked() {
+            let ctx = ui.ctx().clone();
+            app.run_background(&ctx, "account.publish", serde_json::json!({"server": server}), Box::new(|_, _, _| {}));
         }
         ui.add_space(6.0);
         widgets::label(ui, tr("Or share it with a code, without accounts:"), t.text_secondary);
