@@ -547,6 +547,7 @@ fn blocked(app: &FigApp) -> bool {
         || u.home
         || u.find.is_some()
         || !app.has_files()
+        || crate::sign_in::required(app)
 }
 
 /// Menus the app draws itself (Escape closes them, and the keyboard stays put).

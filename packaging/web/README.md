@@ -38,6 +38,11 @@ A site served beside its own `figcraft-server` can name it in `index.html`:
 address without a query). The page then uses it as the server for online sharing, join codes and
 the server's team list (Home ▸ Online), without anyone setting it in Preferences.
 
+With `<meta name="figcraft-sign-in" content="required">` as well, the page is in team mode: it opens
+on a sign-in screen for that server (optionally branded with `figcraft-brand-logo` and
+`figcraft-brand-name`) and shows the team's files once signed in. See
+[docs/server.md](../../docs/server.md#a-sign-in-page-for-your-team).
+
 ## Sizes
 
 Measured on the 0.1.0 build (`trunk build --release`; gzip `-9`, Brotli quality 11):

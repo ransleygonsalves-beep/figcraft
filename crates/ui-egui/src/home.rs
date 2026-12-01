@@ -18,6 +18,7 @@ use crate::widgets;
 pub mod accounts;
 pub mod home_recents;
 pub mod online;
+pub mod sign_in;
 
 /// The section the home screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

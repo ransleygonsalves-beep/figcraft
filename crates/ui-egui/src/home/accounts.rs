@@ -32,6 +32,32 @@ pub struct Form {
     pub name: String,
 }
 
+impl Form {
+    /// Every field the server needs is filled in: the form can be sent.
+    pub fn ready(&self) -> bool {
+        !self.server.trim().is_empty()
+            && !self.password.is_empty()
+            && (self.reset || !self.email.trim().is_empty())
+            && (!(self.invite || self.reset) || !self.code.trim().is_empty())
+    }
+
+    /// The command that sends the form, with its params: a reset code's new password, an invite's
+    /// new account, or a sign-in.
+    pub fn request(&self) -> (&'static str, Value) {
+        let server = self.server.trim();
+        if self.reset {
+            ("account.reset", json!({"server": server, "code": self.code.trim(), "password": self.password}))
+        } else if self.invite {
+            (
+                "account.join",
+                json!({"server": server, "code": self.code.trim(), "email": self.email.trim(), "name": self.name.trim(), "password": self.password}),
+            )
+        } else {
+            ("account.signIn", json!({"server": server, "email": self.email.trim(), "password": self.password}))
+        }
+    }
+}
+
 /// Who may open a file, as its owner or an admin manages them.
 #[derive(Clone, Debug, Default)]
 pub struct ShareDialog {
@@ -397,10 +423,7 @@ fn form(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
         field(ui, if new_password { tr("Choose a password (at least 8 characters)") } else { tr("Password") }, &mut f.password, true);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let ready = !f.server.trim().is_empty()
-                && !f.password.is_empty()
-                && (f.reset || !f.email.trim().is_empty())
-                && (!(f.invite || f.reset) || !f.code.trim().is_empty());
+            let ready = f.ready();
             let go = if f.reset {
                 tr("Set password")
             } else if f.invite {
@@ -422,16 +445,7 @@ fn form(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
         );
     });
     if submit {
-        let (cmd, params) = if f.reset {
-            ("account.reset", json!({"server": f.server.trim(), "code": f.code.trim(), "password": f.password}))
-        } else if f.invite {
-            (
-                "account.join",
-                json!({"server": f.server.trim(), "code": f.code.trim(), "email": f.email.trim(), "name": f.name.trim(), "password": f.password}),
-            )
-        } else {
-            ("account.signIn", json!({"server": f.server.trim(), "email": f.email.trim(), "password": f.password}))
-        };
+        let (cmd, params) = f.request();
         // The server in Preferences becomes this one, so the section shows what you signed in to.
         let server = f.server.trim().to_string();
         app.run("pref.publishServer", json!({"url": server}));

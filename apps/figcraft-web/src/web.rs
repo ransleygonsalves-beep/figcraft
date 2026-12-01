@@ -43,6 +43,17 @@ pub fn start() {
         let app_bridge = bridge.clone();
         // Files the host sends, on their way into the app's own open queue each frame.
         let opens: crate::host::OpenQueue = std::rc::Rc::default();
+        // Team mode (`<meta name="figcraft-sign-in" content="required">` with the page's server):
+        // a sign-in screen for that server comes first, branded as the page says.
+        let team = crate::query::team(
+            page_meta("figcraft-sign-in").as_deref(),
+            page_meta("figcraft-server").as_deref(),
+            page_meta("figcraft-brand-logo").as_deref(),
+            page_meta("figcraft-brand-name").as_deref(),
+        );
+        // The brand logo once fetched (its bytes, or why not), for the next frame.
+        let logo: LogoSlot = std::rc::Rc::default();
+        let app_logo = logo.clone();
         let mut options = eframe::WebOptions::default();
         // `?webgl`: force the WebGL2 backend (troubleshooting, and headless browsers whose WebGPU
         // adapter request returns nothing).
@@ -61,9 +72,10 @@ pub fn start() {
                     }
                     let reduce_motion = web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten());
                     // Host mode: the host sends the file to edit, so start with no document (the
-                    // home screen), as the desktop app does without a file; otherwise the session
+                    // home screen), as the desktop app does without a file; team mode starts on the
+                    // team's files (after the sign-in), not a new draft; otherwise the session
                     // starts with one new document.
-                    let mut session = if app_bridge.is_some() { Session::empty() } else { Session::new() };
+                    let mut session = if app_bridge.is_some() || team.is_some() { Session::empty() } else { Session::new() };
                     // The host names its own server: the default for sharing, codes and the team list.
                     if let Some(server) = page_meta("figcraft-server").as_deref().and_then(crate::query::page_server) {
                         session.prefs.publish_server = server;
@@ -77,6 +89,12 @@ pub fn start() {
                     session.live.install(Box::new(figcraft_collab_net::NetLink::new(std::sync::Arc::new(move || ctx.request_repaint()))));
                     let mut fig = FigApp::new(session, Box::new(WebServices { reduce_motion, ctx: cc.egui_ctx.clone(), host: app_bridge.clone() }));
                     fig.note_recovered(recovered);
+                    if let Some(team) = team {
+                        if let Some(url) = team.logo_url.clone() {
+                            fetch_logo(url, app_logo, cc.egui_ctx.clone());
+                        }
+                        figcraft_ui_egui::sign_in::enter(&mut fig, team);
+                    }
                     if let Err(e) = crate::pasted::install(cc.egui_ctx.clone()) {
                         log::error!("couldn't listen for pasted images: {e:?}");
                     }
@@ -104,7 +122,7 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.listen(opens.clone(), cc.egui_ctx.clone());
                     }
-                    Ok(Box::new(WebShell { fig, host: app_bridge, opens }))
+                    Ok(Box::new(WebShell { fig, host: app_bridge, opens, logo }))
                 }),
             )
             .await;
@@ -208,6 +226,37 @@ fn show_stopped(text: &str) {
     let _ = body.append_child(&el);
 }
 
+/// Where the brand logo's bytes (or why it couldn't be fetched) wait for the next frame.
+type LogoSlot = std::rc::Rc<std::cell::RefCell<Option<Result<Vec<u8>, String>>>>;
+
+/// Fetch the brand logo at `url` (relative to the page) in the background: its bytes land in `slot`
+/// and wake the page for a frame.
+fn fetch_logo(url: String, slot: LogoSlot, ctx: egui::Context) {
+    wasm_bindgen_futures::spawn_local(async move {
+        // A failure is logged where the logo would show (`set_logo`), with where it was looked for.
+        let got = fetch_bytes(&url, figcraft_ui_egui::sign_in::MAX_LOGO_BYTES).await.map_err(|why| format!("{url}: {why}"));
+        *slot.borrow_mut() = Some(got);
+        ctx.request_repaint();
+    });
+}
+
+/// The file at `url`, if the server has it and it is at most `max` bytes.
+async fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await.map_err(|e| format!("{e:?}"))?;
+    let response: web_sys::Response = response.dyn_into().map_err(|e| format!("{e:?}"))?;
+    if !response.ok() {
+        return Err(format!("the server answered {}", response.status()));
+    }
+    let body = response.array_buffer().map_err(|e| format!("{e:?}"))?;
+    let buffer = wasm_bindgen_futures::JsFuture::from(body).await.map_err(|e| format!("{e:?}"))?;
+    let bytes = js_sys::Uint8Array::new(&buffer);
+    if bytes.length() as usize > max {
+        return Err(format!("it is larger than {max} bytes"));
+    }
+    Ok(bytes.to_vec())
+}
+
 /// The page's local storage (`None` where the browser keeps none, e.g. storage turned off).
 fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window().and_then(|w| w.local_storage().ok().flatten())
@@ -233,6 +282,8 @@ struct WebShell {
     host: Option<crate::host::Bridge>,
     /// Files the host sent, waiting to join the app's own open queue.
     opens: crate::host::OpenQueue,
+    /// The brand logo of team mode, once fetched.
+    logo: LogoSlot,
 }
 
 impl eframe::App for WebShell {
@@ -276,6 +327,10 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.fig.control_queue.extend(crate::api::take_requests());
+        let logo = self.logo.borrow_mut().take();
+        if let Some(got) = logo {
+            figcraft_ui_egui::sign_in::set_logo(&mut self.fig, ui.ctx(), got);
+        }
         self.fig.ui(ui);
         // The fonts on this computer that text asked for this frame are read; once one is in,
         // auto-sizing text measured in a fallback fits it.
