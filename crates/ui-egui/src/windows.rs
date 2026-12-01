@@ -214,7 +214,12 @@ impl FigApp {
 
     /// Files in this window with unsaved changes (a branch tab's edits live on in its file).
     fn unsaved(&self) -> Vec<String> {
-        self.session.docs.iter().filter(|d| self.shows(d.uid) && d.is_dirty() && d.branch_of.is_none()).map(|d| d.doc.name.clone()).collect()
+        self.session
+            .docs
+            .iter()
+            .filter(|d| self.shows(d.uid) && d.is_dirty() && d.branch_of.is_none() && !crate::team::on_server(self, d.uid))
+            .map(|d| d.doc.name.clone())
+            .collect()
     }
 }
 
@@ -503,7 +508,8 @@ pub enum TabClose {
 /// question ([`confirm_close_tab`]).
 pub(crate) fn ask_close_tab(app: &mut FigApp, i: usize) {
     let Some(d) = app.session.docs.get(i) else { return };
-    if d.is_dirty() && d.branch_of.is_none() {
+    // A live file on the team's server has its edits there already: it closes without asking.
+    if d.is_dirty() && d.branch_of.is_none() && !crate::team::on_server(app, d.uid) {
         app.ui.find = None;
         app.ui.close_tab = Some(TabClose::Ask(d.uid));
     } else {
@@ -545,7 +551,7 @@ pub(crate) fn confirm_close_tab(app: &mut FigApp, ctx: &Context) {
         app.ui.close_tab = None;
         return;
     };
-    let dirty = app.session.docs.get(i).is_some_and(DocState::is_dirty);
+    let dirty = app.session.docs.get(i).is_some_and(DocState::is_dirty) && !crate::team::on_server(app, uid);
     match step {
         TabClose::Ask(_) if !dirty => {
             // Saved meanwhile: nothing is lost by closing.
@@ -562,6 +568,11 @@ pub(crate) fn confirm_close_tab(app: &mut FigApp, ctx: &Context) {
             app.ui.close_tab = None;
             // Saving acts on the file shown.
             app.session.active = i;
+            // Team mode: a draft goes to the team's server (its tab closes once the server's copy
+            // is open) instead of downloading a copy.
+            if crate::team::save(app) {
+                return;
+            }
             let native = app.session.docs.get(i).and_then(|d| d.path.as_deref()).is_some_and(|p| {
                 !std::path::Path::new(p).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("fig"))
             });
@@ -611,10 +622,22 @@ pub(crate) fn answer_close(app: &mut FigApp, ctx: &Context, answer: CloseAnswer)
 /// on when that dialog saved it ([`confirm_close`]). A save that fails shows why and keeps the
 /// window open.
 fn save_then_close(app: &mut FigApp, ctx: &Context) {
-    let files: Vec<u64> = app.session.docs.iter().filter(|d| app.shows(d.uid) && d.is_dirty() && d.branch_of.is_none()).map(|d| d.uid).collect();
+    let files: Vec<u64> = app
+        .session
+        .docs
+        .iter()
+        .filter(|d| app.shows(d.uid) && d.is_dirty() && d.branch_of.is_none() && !crate::team::on_server(app, d.uid))
+        .map(|d| d.uid)
+        .collect();
+    // Team mode saves to the server in the background: the window stays open until it's there.
+    let mut to_server = false;
     for uid in files {
         let Some(i) = app.session.docs.iter().position(|d| d.uid == uid) else { continue };
         app.session.active = i;
+        if crate::team::save(app) {
+            to_server = true;
+            continue;
+        }
         let native =
             app.session.docs.get(i).and_then(|d| d.path.as_deref()).is_some_and(|p| {
                 !std::path::Path::new(p).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("fig"))
@@ -633,7 +656,9 @@ fn save_then_close(app: &mut FigApp, ctx: &Context) {
             return;
         }
     }
-    close_current(app, ctx);
+    if !to_server {
+        close_current(app, ctx);
+    }
 }
 
 /// Before the main window draws: windows asked to close close, closed files leave their windows

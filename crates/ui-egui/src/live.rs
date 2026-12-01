@@ -708,7 +708,11 @@ pub fn share_popover(app: &mut FigApp, anchor: &egui::Response) {
             if !line.is_empty() {
                 widgets::label(ui, &line, col);
             }
+            // Team mode: files are on the team's server and shared by email there; it refuses join
+            // codes, so they aren't offered (a session this app hosts or a code share still shows).
+            let team = crate::team::server(app).is_some() && share.is_none() && role != Some(Role::Host);
             match (&status, role, &share) {
+                _ if team => crate::team::share_ui(app, ui, &t),
                 (Status::Off | Status::Failed { .. }, ..) => start_ui(app, ui, &t),
                 (Status::Live, _, Some(share)) if share.links.is_none() => private_ui(app, ui, &t, share),
                 (_, _, Some(share)) => share_ui(app, ui, &t, share),

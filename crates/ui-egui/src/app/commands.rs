@@ -350,6 +350,8 @@ impl FigApp {
             }
             self.background_done(ctx);
         }
+        // Team mode: a draft whose copy on the team's server is open now closes.
+        crate::team::settle(self);
         // Files that arrived without a command (joined, recovered) take the kept View toggles too.
         self.session.apply_view_prefs();
         let now = self.clock.now();

@@ -252,7 +252,8 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
         icons::paint(ui.painter(), Rect::from_center_size(nr.center(), Vec2::splat(BAR_ICON)), Icon::Plus, t.icon);
         if nresp.clicked() {
             pause_present(app);
-            app.run("file.new", json!({}));
+            // In team mode the new file goes to the team's server.
+            crate::team::new_file(app, false);
             app.ui.home = false;
         }
         let theme_r = theme_toggle(app, ui, &t, rect, buttons_w);

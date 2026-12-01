@@ -50,6 +50,10 @@ impl FigApp {
     }
 
     pub fn save(&mut self) {
+        // Team mode: a file from the team's server keeps a version there, a local draft goes there.
+        if crate::team::save(self) {
+            return;
+        }
         // A branch tab saves its main file.
         let tab = figcraft_engine::branches::file_tab(&self.session);
         // A path ending in .fig is never saved over silently: a .fig destination is an export copy.
@@ -76,6 +80,8 @@ impl FigApp {
         self.pick_file(i18n::tr("Open"), OPEN_EXTENSIONS, false, |app, file| {
             if app.run_user("file.open", file).is_some() {
                 app.ui.home = false;
+                // Team mode: the file goes to the team's server (the local copy closes once it's there).
+                crate::team::adopt(app);
             }
         });
     }

@@ -33,6 +33,7 @@ pub mod popover;
 pub mod present;
 pub mod shortcuts;
 pub mod tabs;
+pub mod team;
 pub mod theme;
 pub mod toolbar;
 pub mod ui_scale;
@@ -285,6 +286,8 @@ mod style_folder_rename_tests;
 mod style_props_tests;
 #[cfg(test)]
 mod table_paste_tests;
+#[cfg(test)]
+mod team_tests;
 #[cfg(test)]
 mod text_enter_tests;
 #[cfg(test)]
@@ -697,6 +700,8 @@ pub struct UiState {
     pub account: accounts::AccountUi,
     /// Team mode's sign-in screen (the browser build for one team's server).
     pub sign_in: sign_in::SignInUi,
+    /// Team mode's files on the team's server: drafts on their way there, the Share popover's form.
+    pub team: team::TeamUi,
     /// The window was asked to close with unsaved changes: the question shows.
     pub confirm_close: bool,
     /// A tab was asked to close with unsaved changes: the question for it, then its save.
@@ -838,6 +843,7 @@ impl Default for UiState {
             online: online::OnlineUi::default(),
             account: accounts::AccountUi::default(),
             sign_in: sign_in::SignInUi::default(),
+            team: team::TeamUi::default(),
             confirm_close: false,
             close_tab: None,
             close_after_save_as: None,
