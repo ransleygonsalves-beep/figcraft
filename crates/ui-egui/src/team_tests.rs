@@ -187,6 +187,7 @@ fn a_new_file_goes_to_the_teams_server_and_one_live_tab_is_left() {
     u.app.ui.home = false;
     assert_eq!(asked(&script, publishes), 1, "the new file is sent at once");
     assert_eq!(u.app.session.docs.len(), 1, "the draft stays until the server's copy is open");
+    u.frame(vec![]); // a new overlay is measured on its first frame and shown from the next
     assert!(has_text(&texts_now(&mut u), "Creating on your team's server…"), "it says so meanwhile");
     arrives(&mut u, &script);
     assert_eq!(u.app.session.docs.len(), 1, "the draft closed: one tab");
@@ -212,14 +213,21 @@ fn a_refusal_keeps_the_draft_and_says_why() {
 }
 
 #[test]
-fn a_draft_changed_on_its_way_stays_open_beside_the_servers_copy() {
+fn edits_wait_while_a_draft_is_on_its_way_and_its_tab_becomes_the_servers_file() {
     let (mut u, script, _) = browser(true);
     crate::menus::invoke(&mut u.app, "file.new");
     u.app.ui.home = false;
-    u.app.run("shape.rectangle", json!({"x": 0, "y": 0, "width": 10, "height": 10})).expect("an edit in the draft");
+    let uid = u.app.session.ds().unwrap().uid;
+    // While it is on its way, the tab says why it can't be edited: nothing drawn is lost.
+    let Err(e) = u.app.session.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 10, "height": 10})) else {
+        panic!("an edit went into a file on its way")
+    };
+    assert!(e.to_string().contains("being published"), "{e}");
     arrives(&mut u, &script);
-    assert_eq!(u.app.session.docs.len(), 2, "what was drawn meanwhile isn't lost");
-    assert!(toast(&u).contains("Your draft stays open"), "{}", toast(&u));
+    assert_eq!(u.app.session.docs.len(), 1, "one tab");
+    assert_eq!(u.app.session.ds().unwrap().uid, uid, "the draft's own tab is the server's file now");
+    assert_eq!(u.app.session.live().doc_uid, Some(uid));
+    u.app.run("shape.rectangle", json!({"x": 0, "y": 0, "width": 10, "height": 10})).expect("editable once it is there");
 }
 
 #[test]
