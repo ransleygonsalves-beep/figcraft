@@ -428,7 +428,10 @@ impl Backend for Store {
                     self.audit.note("invite_refused", None, Some(ip), json!({"email": clip_email(&email), "reason": why}));
                 }
                 open?;
-                (self.accounts.redeem(&code, &email, &name, &password)?, "invite")
+                let signed = self.accounts.redeem(&code, &email, &name, &password)?;
+                // Where the person made their account is theirs: a lockout everywhere spares it.
+                self.abuse.signed_in(&signed.user.email, ip, std::time::Instant::now());
+                (signed, "invite")
             }
             AccountAuth::Reset { code, password } => {
                 let open = self.guessed(ip, |s| if s.accounts.reset_open(&code) { Ok(()) } else { Err(RESET_GONE.into()) });
@@ -437,8 +440,10 @@ impl Backend for Store {
                 }
                 open?;
                 let signed = self.accounts.reset(&code, &password)?;
-                // A new password from the admin's code ends a lockout from wrong passwords.
+                // A new password from the admin's code ends a lockout from wrong passwords, and
+                // the address it was used from is the person's.
                 self.abuse.forgive_account(&signed.user.email);
+                self.abuse.signed_in(&signed.user.email, ip, std::time::Instant::now());
                 (signed, "reset code")
             }
         };

@@ -117,10 +117,10 @@ impl Store {
 
     /// Run a password check for `email` from `ip`: too many wrong ones for that account from that
     /// address lock the account there for a while (elsewhere it still signs in), many more from one
-    /// address lock the address, and very many from everywhere lock the account everywhere (see
-    /// [`crate::abuse::WRONG_PASSWORDS`]). People sharing an office address don't lock each other
-    /// out, and nobody can lock someone else out from another address. A locked account is refused
-    /// even with the right password.
+    /// address lock the address, and very many from everywhere lock the account everywhere but at
+    /// the addresses it signed in from lately (see [`crate::abuse::WRONG_PASSWORDS`]). People sharing
+    /// an office address don't lock each other out, and nobody can lock someone else out of the
+    /// addresses they use. A locked account is refused even with the right password.
     pub fn guessed_password<T>(
         &mut self,
         ip: std::net::IpAddr,

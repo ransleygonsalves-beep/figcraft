@@ -401,7 +401,11 @@ password.
   address for 15 minutes (even the right password waits there; an admin's **Reset password** is
   the way in sooner). Someone guessing from elsewhere can't lock a person out, and everyone else
   behind the same office address keeps signing in. An address is locked after 50 wrong passwords
-  in a row for any accounts, and an account everywhere after 100 from all addresses together.
+  in a row for any accounts. After 100 wrong passwords for one account from all addresses together,
+  the account is locked from every address it hasn't signed in from in the last 30 days: during
+  such an attack the person keeps signing in from home or the office, and the guessers' addresses
+  are locked. For an account, an IPv6 address counts as its whole /48 (one provider's allocation),
+  so a single customer can't act as thousands of addresses.
   **Wrong invite and reset codes** count like wrong join codes: too many from an address lock it
   out for a while.
 - **Forgotten passwords.** An admin chooses **Reset password** for the account in **Admin** ▸
