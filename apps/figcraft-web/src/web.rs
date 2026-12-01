@@ -108,6 +108,9 @@ pub fn start() {
                 }),
             )
             .await;
+        if result.is_ok() {
+            guard_text_input(&document);
+        }
         // Ready only once the runner is up: starting can still fail after the app is made.
         if let Some(bridge) = &bridge {
             match &result {
@@ -122,6 +125,52 @@ pub fn start() {
             }
         }
     });
+}
+
+/// eframe takes typing through a hidden `<input>` it puts beside the canvas, which the browser
+/// treats as a form field: it offers saved emails there, and its autofill (or a password manager)
+/// fills it with a plain `input` event that has no `inputType`. eframe 0.37 reads `inputType` from
+/// every `input` event, so such an event throws inside its handler and the page stops answering.
+/// So the browser is asked not to fill that field, and a fill that still comes goes on as the
+/// replacement-text `InputEvent` eframe handles (what iOS sends for completions): a filled text
+/// field takes the text, a password field ignores it, and the page keeps working.
+fn guard_text_input(document: &web_sys::Document) {
+    let Ok(Some(input)) = document.query_selector(&format!("#{CANVAS_ID} + input")) else {
+        log::warn!("figcraft-web: no text input beside the canvas to guard against autofill");
+        return;
+    };
+    // `autocomplete` for browsers; the others for the password managers that ignore it.
+    for (name, value) in
+        [("autocomplete", "off"), ("data-1p-ignore", "true"), ("data-lpignore", "true"), ("data-bwignore", "true"), ("data-form-type", "other")]
+    {
+        let _ = input.set_attribute(name, value);
+    }
+    let target = input.clone();
+    let on_input = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if event.is_instance_of::<web_sys::InputEvent>() {
+            return;
+        }
+        // Before eframe's own listener (this one captures): it never sees the plain event.
+        event.stop_immediate_propagation();
+        // Sent once this event is over, not from inside this listener, which the new event
+        // would otherwise call again while it is still running.
+        let target = target.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let init = web_sys::InputEventInit::new();
+            init.set_input_type("insertReplacementText");
+            init.set_bubbles(true);
+            if let Ok(replaced) = web_sys::InputEvent::new_with_event_init_dict("input", &init) {
+                let _ = target.dispatch_event(&replaced);
+            }
+        });
+    });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_capture(true);
+    if input.add_event_listener_with_callback_and_add_event_listener_options("input", on_input.as_ref().unchecked_ref(), &options).is_err() {
+        log::warn!("figcraft-web: couldn't guard the text input against autofill");
+    }
+    // It listens for the page's life, as eframe's own listeners do.
+    on_input.forget();
 }
 
 /// The browser can't catch a panic (wasm32 aborts), so the page ends with it: keep the files with
