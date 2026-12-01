@@ -146,6 +146,10 @@ pub const STOPPED: &str = "Sharing was stopped: the link you joined with no long
 /// nothing retries).
 pub const REMOVED: &str = "You were removed from this session. Your copy stays open";
 
+/// What someone whose access to a file was raised while in it is told as their connection closes
+/// with [`CloseCode::Restart`]: their app reconnects at once and joins with what they may do now.
+pub const ACCESS_RAISED: &str = "Your access to this file changed: reconnecting with what you may do now";
+
 /// Why a removed person's address can't join the file again.
 const BARRED: &str = "you were removed from this session";
 
@@ -571,30 +575,30 @@ impl<B: Backend> Hub<B> {
         let live = |file: &str| rooms.get(file).and_then(|r| r.server.replica().snapshot().ok());
         let handled = self.backend.account(ip, user, session, req, &live);
         self.answer(conn, &ServerMsg::Account(Box::new(handled.reply)));
-        // Who joined a file with an account and may no longer, or may now do something else, is
-        // told the session is over for them (they join again with what they may do now).
+        // Who joined a file with an account and may now do something else: less (or nothing) ends
+        // the session for them; more closes their connection to reconnect, so their app joins
+        // again at once with what they may do now (a session keeps the access it joined with).
         for file in handled.members_changed {
-            let joined: Vec<(u64, u64, Access)> = self
+            let joined: Vec<(u64, u64, Access, Option<String>)> = self
                 .conns
                 .iter()
                 .filter_map(|(k, c)| match &c.kind {
-                    Kind::Joined { file: f, account: Some((u, a)), .. } if *f == file => Some((*k, *u, *a)),
+                    Kind::Joined { file: f, account: Some((u, a)), session, .. } if *f == file => Some((*k, *u, *a, session.clone())),
                     _ => None,
                 })
                 .collect();
-            // Less than they were let do (or nothing): they join again with what they may do now.
-            let gone: Vec<u64> = joined
-                .into_iter()
-                .filter(|(_, u, a)| self.backend.account_access(*u, &file).is_none_or(|now| !now.covers(*a)))
-                .map(|(k, ..)| k)
-                .collect();
-            for conn in &gone {
-                if let Some(c) = self.conns.get(conn)
-                    && c.out.tx.try_send(Out::Close(CloseCode::Away, STOPPED.into())).is_err()
+            for (conn, user, was, session) in joined {
+                let (code, why) = match self.backend.session_access(user, session.as_deref(), &file) {
+                    Some(now) if now == was => continue,
+                    Some(now) if now.covers(was) => (CloseCode::Restart, ACCESS_RAISED),
+                    _ => (CloseCode::Away, STOPPED),
+                };
+                if let Some(c) = self.conns.get(&conn)
+                    && c.out.tx.try_send(Out::Close(code, why.into())).is_err()
                 {
                     shutdown(&c.sock);
                 }
-                self.gone(*conn);
+                self.gone(conn);
             }
         }
         if let Some(file) = handled.removed {

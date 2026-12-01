@@ -388,7 +388,8 @@ password.
 - **Files.** A file published from the app's Share popover with **Publish to your server** belongs
   to that account. Its owner or an admin shares it by email (**Share** on its row): edit, comment
   or view. Everyone else sees only the files shared with them; whoever loses access is
-  disconnected.
+  disconnected, and whoever gets more while in the file reconnects by itself with it (an agent's
+  token still caps what it may do).
 - **Version history.** For files published by an account the server keeps a history in
   `<data>/files/<id>/versions/`: a checkpoint every 30 minutes while people edit and when everyone
   has left, and versions people save by name (from the Version history panel). Each says who saved
@@ -396,8 +397,13 @@ password.
   restores versions (restoring needs edit access and changes the file for everyone in it); its
   owner or an admin renames and deletes them. At most 20 checkpoints and 100 versions per file;
   named versions are never dropped to make room.
-- **Wrong passwords, invite codes and reset codes** count like wrong join codes: too many from an
-  address lock it out for a while.
+- **Wrong passwords** are counted per account and address: 5 in a row lock that account from that
+  address for 15 minutes (even the right password waits there; an admin's **Reset password** is
+  the way in sooner). Someone guessing from elsewhere can't lock a person out, and everyone else
+  behind the same office address keeps signing in. An address is locked after 50 wrong passwords
+  in a row for any accounts, and an account everywhere after 100 from all addresses together.
+  **Wrong invite and reset codes** count like wrong join codes: too many from an address lock it
+  out for a while.
 - **Forgotten passwords.** An admin chooses **Reset password** for the account in **Admin** ▸
   People: a one-time code good for a day, shown once. The account is signed out everywhere
   (its agent tokens end too) and keeps its files. They choose a new password with Home ▸ Online ▸
