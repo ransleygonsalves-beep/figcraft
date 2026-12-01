@@ -1,6 +1,7 @@
-//! `#join=` and `?control` in the page's URL, and the server the page names for itself.
+//! `#join=` and `?control` in the page's URL, the server the page names for itself, and team mode
+//! with its branding.
 
-use crate::query::{control, join_link, page_server};
+use crate::query::{brand_logo, brand_name, control, join_link, page_server, team};
 
 #[test]
 fn join_takes_the_rest_of_the_fragment() {
@@ -48,4 +49,39 @@ fn a_page_names_its_own_server_without_a_key() {
     {
         assert_eq!(page_server(bad), None, "{bad:?} is ignored");
     }
+}
+
+#[test]
+fn team_mode_needs_the_sign_in_meta_and_a_server() {
+    let server = Some("wss://figcraft.example.com/");
+    let on = team(Some("required"), server, None, None).expect("team mode");
+    assert_eq!(on.server, "wss://figcraft.example.com/");
+    assert_eq!((on.brand_name, on.logo_url), (None, None));
+    assert!(team(Some(" Required "), server, None, None).is_some(), "case and spaces aside");
+    assert!(team(None, server, None, None).is_none(), "no meta: the app as before");
+    assert!(team(Some("optional"), server, None, None).is_none());
+    assert!(team(Some("required"), None, None, None).is_none(), "nowhere to sign in");
+    assert!(team(Some("required"), Some("https://figcraft.example.com/"), None, None).is_none(), "not a server address");
+    let branded = team(Some("required"), server, Some("brand/logo-white.svg"), Some(" Example design workspace ")).expect("team mode");
+    assert_eq!(branded.logo_url.as_deref(), Some("brand/logo-white.svg"));
+    assert_eq!(branded.brand_name.as_deref(), Some("Example design workspace"));
+}
+
+#[test]
+fn a_brand_logo_is_a_relative_path_or_https() {
+    for good in ["brand/logo-white.png", "./logo.svg", "/static/logo.png", "https://cdn.example.com/logo.png"] {
+        assert_eq!(brand_logo(good).as_deref(), Some(good), "{good:?}");
+    }
+    for bad in ["", "javascript:alert(1)", "data:image/png;base64,AAAA", "http://x.example/l.png", "//evil.example/l.png", "a b.png", "a\\b.png"] {
+        assert_eq!(brand_logo(bad), None, "{bad:?} is ignored");
+    }
+    assert_eq!(brand_logo(&format!("{}.png", "a".repeat(600))), None, "too long");
+}
+
+#[test]
+fn a_brand_name_is_one_short_line() {
+    assert_eq!(brand_name("  Example design workspace ").as_deref(), Some("Example design workspace"));
+    assert_eq!(brand_name(""), None);
+    assert_eq!(brand_name("two\nlines"), None);
+    assert_eq!(brand_name(&"x".repeat(81)), None);
 }

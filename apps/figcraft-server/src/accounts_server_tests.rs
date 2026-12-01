@@ -256,10 +256,51 @@ fn the_servers_version_history_says_who_edited_and_restores_for_everyone() {
     server.stop();
 }
 
+/// Someone in with an account is shown by the account's name: a client asking the server to call it
+/// something else (a changed app) is ignored, so nobody shows up as someone else.
+#[test]
+fn an_account_join_keeps_the_accounts_name() {
+    use figcraft_collab::message::{ACCOUNT_TOKEN, ClientMsg, Signal};
+    use serde_json::json;
+    let dir = TempDir::new("account-name");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let url = format!("ws://{}/", server.addr());
+    let endpoint = Endpoint::plain(server.addr().to_string());
+    let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin: true }], &NetLimits::default(), Duration::from_secs(5));
+    let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
+    let mut ada = crate::test_util::session("Ada");
+    ada.execute("account.join", &json!({"server": url, "code": code, "email": "ada@example.com", "name": "Ada", "password": "a long password"}))
+        .unwrap();
+    ada.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
+    let file = ada.execute("account.publish", &json!({"server": url, "name": "Brand"})).unwrap()["file"].as_str().unwrap().to_string();
+    pump(&mut [&mut ada], "Ada in her file", |s| live(s[0]));
+    let code = ada.execute("account.invite", &json!({"server": url})).unwrap()["code"].as_str().unwrap().to_string();
+    let mut dee = crate::test_util::session("Dee");
+    dee.execute("account.join", &json!({"server": url, "code": code, "email": "dee@example.com", "name": "Dee", "password": "another password"}))
+        .unwrap();
+    ada.execute("account.share", &json!({"server": url, "file": file, "email": "dee@example.com", "access": "edit"})).unwrap();
+    // Dee's session, joined by a client that isn't the app, asks to be called "Ada (Admin)".
+    let token = format!("{ACCOUNT_TOKEN}{}", dee.prefs.accounts[0].token);
+    let mut raw = crate::test_util::Raw::connect(server.addr());
+    raw.send(&figcraft_collab::Client::hello(&file, &token, "Ada (Admin)", ""));
+    pump(&mut [&mut ada], "Dee in", |s| s[0].live().peers.values().any(|p| p.name == "Dee"));
+    raw.send(&ClientMsg::Signal(Signal { kind: Signal::NAME.into(), text: "Ada (Admin)".into() }));
+    let names = |s: &figcraft_engine::Session| s.live().peers.values().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        pump(&mut [&mut ada], "a moment", |_| true);
+        assert_eq!(names(&ada), ["Dee"], "shown by the account's name, whatever it asks to be called");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop((ada, dee, raw));
+    server.stop();
+}
+
 /// Going live with accounts only: an agent's token opens files with at most its access, shows as
-/// acting for its account, can't share, and disconnects when ended; an admin's reset code lets a
-/// designer choose a new password (their sessions end); the team list shows nothing; and the
-/// audit log notes all of it without a password, code or token.
+/// acting for its account (its comments too), can't share, is in a file once however often it opens
+/// it, and is disconnected for good when ended (a new token joins again in the same tab); an admin's
+/// reset code lets a designer choose a new password (their sessions end); the team list shows
+/// nothing; and the audit log notes all of it without a password, code or token.
 #[test]
 fn agent_tokens_resets_and_the_audit_log_with_accounts_only() {
     use figcraft_collab::message::{ClientMsg, OpenHosting, PROTOCOL, ServerMsg};
@@ -295,20 +336,46 @@ fn agent_tokens_resets_and_the_audit_log_with_accounts_only() {
     let e = agent.execute("account.share", &json!({"file": file, "email": "ada@example.com", "access": "view"})).unwrap_err().to_string();
     assert!(e.contains("agent's token"), "{e}");
     pump(&mut [&mut ada], "Ada in", |s| live(s[0]));
-    agent.execute("account.open", &json!({"file": file})).unwrap();
+    let opened = agent.execute("account.open", &json!({"file": file})).unwrap();
+    // Opening it again while it is on its way, or once in, joins it once: its tab comes to the front.
+    let again = agent.execute("account.open", &json!({"file": file})).unwrap();
+    assert_eq!((&again["alreadyOpen"], &again["session"], &again["status"]), (&json!(true), &opened["session"], &json!("connecting")), "{again}");
     pump(&mut [&mut ada, &mut agent], "the agent in", |s| live(s[1]) && !s[0].live().peers.is_empty());
+    let tab = agent.active;
+    agent.active = 0;
+    let again = agent.execute("account.open", &json!({"file": file})).unwrap();
+    assert_eq!((&again["alreadyOpen"], &again["session"], &again["document"]), (&json!(true), &opened["session"], &json!(tab)), "{again}");
+    assert_eq!(agent.active, tab);
     assert_eq!(agent.live_summary()["access"], "comment");
-    assert_eq!(ada.live().peers.values().next().map(|p| p.name.as_str()), Some("Claude for Dee"), "shows as acting for Dee");
-    // Ending the token disconnects the agent.
+    // Its comments are signed with the name the server shows it by, not its client's.
+    agent.execute_as(Some("viewer"), "comment.add", &json!({"x": 10, "y": 10, "text": "Looks good"})).unwrap();
+    let signed = |s: &figcraft_engine::Session| s.doc().ok().and_then(|d| d.comments.first().map(|c| c.first.author.clone()));
+    pump(&mut [&mut ada, &mut agent], "the agent's comment", |s| signed(s[0]).is_some());
+    assert_eq!(signed(&ada).as_deref(), Some("Claude for Dee"));
+    let names: Vec<&str> = ada.live().peers.values().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Claude for Dee"], "in once, as acting for Dee");
+    // Ending the token disconnects the agent for good, saying why.
     let id = made["id"].as_str().unwrap();
     dee.execute("account.revokeAgentToken", &json!({"server": url, "id": id})).unwrap();
-    pump(&mut [&mut ada, &mut agent], "the agent gone", |s| !live(s[1]) && s[0].live().peers.is_empty());
+    pump(&mut [&mut ada, &mut agent], "the agent gone", |s| failed(s[1]).is_some() && s[0].live().peers.is_empty());
+    assert!(failed(&agent).unwrap().contains("agent token was ended"), "{:?}", failed(&agent));
+    // With a new token, opening the file joins it again in the same tab.
+    let (session, tabs) = (agent.live().id, agent.docs.len());
+    let made = dee.execute("account.agentToken", &json!({"server": url, "access": "comment"})).unwrap();
+    figcraft_engine::accounts::use_token(&mut agent.prefs, &url, made["token"].as_str().unwrap());
+    agent.active = 0;
+    let again = agent.execute("account.open", &json!({"file": file})).unwrap();
+    assert_eq!((&again["alreadyOpen"], &again["session"], &again["document"]), (&json!(false), &json!(session), &json!(tab)), "{again}");
+    pump(&mut [&mut ada, &mut agent], "the agent back", |s| live(s[1]) && !s[0].live().peers.is_empty());
+    assert_eq!((agent.live().id, agent.docs.len(), ada.live().peers.len()), (session, tabs, 1));
     // Ada resets Dee's password: Dee is signed out, and the code sets a new one.
     let users = ada.execute("account.users", &json!({"server": url})).unwrap();
     let dee_id = users["users"].as_array().unwrap().iter().find(|u| u["email"] == "dee@example.com").unwrap()["id"].clone();
     let code = ada.execute("account.resetPassword", &json!({"server": url, "id": dee_id})).unwrap()["code"].as_str().unwrap().to_string();
     assert!(dee.execute("account.files", &json!({"server": url})).is_err());
     assert!(dee.prefs.accounts.is_empty(), "a session the server ended is forgotten");
+    pump(&mut [&mut agent], "the agent signed out", |s| failed(s[0]).is_some());
+    assert!(failed(&agent).unwrap().contains("signed out"), "{:?}", failed(&agent));
     let mut again = crate::test_util::session("Dee");
     again.execute("account.reset", &json!({"server": url, "code": code, "password": "a new password"})).unwrap();
     assert!(again.execute("account.reset", &json!({"server": url, "code": code, "password": "another one!"})).is_err(), "used once");

@@ -371,6 +371,7 @@ pub use dialogs::vectorize_progress;
 pub use home::accounts;
 pub use home::home_recents;
 pub use home::online;
+pub use home::sign_in;
 pub use panels::assets_panel;
 pub use panels::component_panel;
 pub use panels::dev_compare;
@@ -694,6 +695,8 @@ pub struct UiState {
     pub online: online::OnlineUi,
     /// Home ▸ Online ▸ Your team's server: signing in, the files shared with you, sharing.
     pub account: accounts::AccountUi,
+    /// Team mode's sign-in screen (the browser build for one team's server).
+    pub sign_in: sign_in::SignInUi,
     /// The window was asked to close with unsaved changes: the question shows.
     pub confirm_close: bool,
     /// A tab was asked to close with unsaved changes: the question for it, then its save.
@@ -834,6 +837,7 @@ impl Default for UiState {
             live: live::LiveUi::default(),
             online: online::OnlineUi::default(),
             account: accounts::AccountUi::default(),
+            sign_in: sign_in::SignInUi::default(),
             confirm_close: false,
             close_tab: None,
             close_after_save_as: None,
@@ -884,6 +888,8 @@ pub struct FigApp {
     window_requests: Vec<figcraft_engine::UiRequest>,
     /// Commands waiting for a server ([`FigApp::run_background`]) and what to do with their results.
     waiting: Vec<(String, Done)>,
+    /// Background commands whose failure a screen shows itself ([`FigApp::run_background_or`]).
+    failing: Vec<(String, Failed)>,
     /// Native dialogs complete asynchronously so their modal event loop never re-enters winit.
     pending_dialog: Option<PendingDialog>,
     /// The latest UI context schedules the first poll and wakes the app when a dialog completes.
@@ -929,8 +935,14 @@ pub struct FigApp {
 /// What to do with the result of a command run in the background.
 pub type Done = Box<dyn FnOnce(&mut FigApp, &egui::Context, Value)>;
 
+/// What to do with the error (its text) of a command run in the background, in place of the toast.
+pub type Failed = Box<dyn FnOnce(&mut FigApp, &egui::Context, String)>;
+
 #[cfg(test)]
 mod selection_spacing_tests;
+
+#[cfg(test)]
+mod sign_in_tests;
 
 #[cfg(test)]
 mod type_settings_tests;
