@@ -348,12 +348,12 @@ fn share_form(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, file: &st
                         widgets::label(ui, current, t.text_tertiary);
                         return;
                     }
-                    if let Some(picked) = widgets::combo_field(ui, Id::new(("team_member_access", email)), current, 110.0, &options)
+                    if let Some(picked) = widgets::combo_field(ui, Id::unique(("team_member_access", email)), current, 110.0, &options)
                         && let Some(i) = options.iter().position(|o| *o == picked)
                     {
                         change = Some((email.to_string(), LEVELS[i].0));
                     }
-                    if widgets::button(ui, &trf("Remove {name}", &[("name", name)]), false, true).clicked() {
+                    if widgets::button(ui, &trf("Remove {name}", &[("name", &name)]), false, true).clicked() {
                         change = Some((email.to_string(), "none"));
                     }
                 });
