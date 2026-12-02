@@ -139,6 +139,21 @@ pub fn rail(app: &mut FigApp, ui: &mut Ui) {
     }
 }
 
+/// Where the file in front lives, under its name: a file opened with an account is on that
+/// server, not in Drafts, so it names the team's workspace (team mode, when the page names one)
+/// or the server's host. Anything else is a draft on this computer.
+fn file_place(app: &FigApp) -> String {
+    let Some((server, _)) = figcraft_engine::accounts::account_file(app.session.live()) else { return tr("Drafts").to_string() };
+    let brand = app
+        .ui
+        .sign_in
+        .team
+        .as_ref()
+        .filter(|team| figcraft_engine::online::same_server(&team.server, &server))
+        .and_then(|team| team.brand_name.clone());
+    brand.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| figcraft_engine::online::server_host(&server).to_string())
+}
+
 /// Draw the left panel: versions when open, otherwise the file/Assets header with in-place
 /// file rename and collapse control, followed by Pages and Layers or the Assets panel.
 pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
@@ -148,7 +163,7 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
     }
     let t = Tokens::get(ui.ctx());
     let full = ui.max_rect();
-    // Header: file name (or "Assets") + drafts + collapse.
+    // Header: file name (or "Assets") + where it lives + collapse.
     let (head, _) = ui.allocate_exact_size(vec2(full.width(), 64.0), Sense::hover());
     // Laid out left to right, mirrored inside the header in a right-to-left window.
     let rtl = crate::widgets::rtl(ui);
@@ -164,7 +179,7 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
         if let (Some(new), _) = crate::widgets::rename_field(ui, Id::unique("filename"), &name, nr, semibold(13.0), start) {
             app.run("file.rename", json!({"name": new}));
         }
-        ui.painter().text(pos2(fx(head.min.x + 16.0), head.min.y + 46.0), align, tr("Drafts"), regular(11.0), t.text_secondary);
+        ui.painter().text(pos2(fx(head.min.x + 16.0), head.min.y + 46.0), align, file_place(app), regular(11.0), t.text_secondary);
     }
     let hr = Rect::from_center_size(pos2(fx(head.max.x - 24.0), head.min.y + 24.0), vec2(24.0, 24.0));
     // Minimize, by the file name: "click Minimize next to the file name to collapse the
