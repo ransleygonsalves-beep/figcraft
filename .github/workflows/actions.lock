@@ -3,6 +3,7 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/ci-cache.yml': []
     '.github/workflows/ci.yml': []
     '.github/workflows/designer-release.yml':
         - 'actions/checkout@v7.0.1'
