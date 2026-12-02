@@ -264,10 +264,29 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
           path: dist
           merge-multiple: true
+      - name: FigCraft for Claude (Claude Desktop extensions)
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # figcraft-cli from each desktop build, packaged so Claude Desktop installs it with a
+          # double-click (packaging/claude/make-mcpb.sh).
+          shopt -s nullglob
+          for zip in dist/figcraft-*-windows-x64-portable.zip; do
+            unzip -q -o "$zip" '*/figcraft-cli.exe' -d cli-win
+            bash packaging/claude/make-mcpb.sh "$VERSION" win32 "$(find cli-win -name figcraft-cli.exe | head -1)" "$FIGCRAFT_DEFAULT_SERVER" dist
+          done
+          for zip in dist/figcraft-cli-*-macos-universal.zip; do
+            unzip -q -o "$zip" -d cli-mac
+            bash packaging/claude/make-mcpb.sh "$VERSION" darwin "$(find cli-mac -name figcraft-cli -type f | head -1)" "$FIGCRAFT_DEFAULT_SERVER" dist
+          done
       - name: Add the desktop apps and refresh the checksums
         shell: bash
         env:
@@ -277,12 +296,12 @@ jobs:
         run: |
           cd dist
           shopt -s nullglob
-          desktop=(figcraft-*-windows-x64.msi figcraft-*-windows-x64-portable.zip figcraft-*-macos-universal.dmg figcraft-cli-*-macos-universal.zip)
+          desktop=(figcraft-*-windows-x64.msi figcraft-*-windows-x64-portable.zip figcraft-*-macos-universal.dmg figcraft-cli-*-macos-universal.zip FigCraft-for-Claude-*.mcpb)
           if [ ${#desktop[@]} -eq 0 ]; then
             echo "::warning::no desktop builds this run: re-run the failed jobs to add them"
             exit 0
           fi
-          sha256sum figcraft-* > SHA256SUMS.txt
+          sha256sum figcraft-* FigCraft-for-Claude-*.mcpb > SHA256SUMS.txt
           gh release upload "v$VERSION" --repo "$REPO" --clobber "${desktop[@]}" SHA256SUMS.txt
           for want in windows macos; do
             found=(figcraft-*"$want"*)
