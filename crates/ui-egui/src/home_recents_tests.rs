@@ -144,6 +144,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 /// A folder of recent files: `pic.figcraft` (a picture on a dark page, edited 3 hours ago),
 /// `empty.figcraft` (nothing on a light grey page, edited 2 days ago), `art.fig` (a picture, edited
 /// just now), `icon.svg`, and `gone.figcraft` (missing).
+#[allow(clippy::disallowed_methods)] // a native test: std's clock is fine off the browser
 fn files(name: &str) -> (PathBuf, Vec<String>) {
     let dir = std::env::temp_dir().join(format!("figcraft-home-recents-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
