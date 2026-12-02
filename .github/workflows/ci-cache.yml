@@ -1,0 +1,27 @@
+name: CI cache
+
+# Saves the gate's build cache for `designer`, the branch this fork's PRs go into: the gate saves
+# it only on pushes to the default branch (`main` here) or on manual runs with
+# cache-save-on-dispatch (ci.yml), so each push to `designer` starts a manual CI run there.
+on:
+  push:
+    branches: [designer]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-cache
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start CI on designer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run ci.yml --repo "$REPO" --ref designer
