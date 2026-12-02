@@ -144,7 +144,12 @@ impl Backend for Store {
     }
 
     fn open(&mut self, file: &str) -> Result<Server, String> {
-        self.load(file).map_err(|e| {
+        let opened = self.load(file);
+        if let Ok(server) = &opened {
+            // Its design's name now: a later rename in the app renames the listing.
+            self.follow_document_name(file, server);
+        }
+        opened.map_err(|e| {
             let why = format!("file {file} can't be opened: {e}");
             log::error!("{why}");
             self.note(why);
@@ -158,6 +163,7 @@ impl Backend for Store {
             return;
         }
         self.note_editors(file, server, &journal);
+        self.follow_document_name(file, server);
         let (after, max_bytes) = (self.cfg.compact_after, self.cfg.compact_bytes);
         let Some(e) = self.files.get_mut(file) else { return };
         let Some(log) = e.log.as_mut() else { return };

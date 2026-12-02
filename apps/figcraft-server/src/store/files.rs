@@ -149,7 +149,7 @@ impl Store {
         }
         let opened_written = meta.opened;
         let (links, bytes_kept) = (vec![edit.clone(), view.clone()], (bytes.len() + LOG_HEADER) as u64);
-        let entry = Entry { meta, links, log: None, bytes: bytes_kept, forced: 0, parked: None, opened_written };
+        let entry = Entry { meta, links, log: None, bytes: bytes_kept, forced: 0, parked: None, opened_written, doc_name: None };
         self.files.insert(id.clone(), entry);
         let info = self.files.get(&id).map(|e| self.info(&id, e, None)).ok_or("the file vanished")?;
         match ip {
@@ -192,6 +192,28 @@ impl Store {
             Some(OwnedFile { name: e.meta.name.clone(), links: e.links.iter().map(|l| l.id.clone()).collect(), expires: self.expires(&e.meta) })
         };
         AdminReply::Owned(files.iter().map(one).collect())
+    }
+
+    /// Keep the listing's name with the design's own: renaming the file in the app changes the
+    /// design's name, which syncs to everyone; the listing (Home, the Share popover, the admin's
+    /// files) takes it once it changes. A name the store first sees, on opening, is only noted, so
+    /// a listing renamed from the admin window stays until the design itself is renamed again.
+    pub(super) fn follow_document_name(&mut self, file: &str, server: &Server) {
+        let name = clean_name(&server.document().name);
+        let path = self.dir(file).join(META);
+        let Some(e) = self.files.get_mut(file) else { return };
+        let seen = e.doc_name.replace(name.clone());
+        if name.is_empty() || seen.is_none_or(|s| s == name) || e.meta.name == name {
+            return;
+        }
+        let before = std::mem::replace(&mut e.meta.name, name);
+        match write_json(&path, &e.meta) {
+            Ok(()) => log::info!("event=renamed file={file} by=document"),
+            Err(err) => {
+                log::warn!("file {file}: the new name couldn't be kept: {err}");
+                e.meta.name = before;
+            }
+        }
     }
 
     /// Rename a file (its listing; the document inside keeps its own name).

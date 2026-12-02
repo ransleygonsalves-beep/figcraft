@@ -549,3 +549,47 @@ fn every_leftover_temporary_file_is_removed_at_startup() {
         assert!(!path.exists(), "leftover not cleaned at startup: {}", path.display());
     }
 }
+
+/// Rename the design itself (its own name) through `c`; the server takes the batch.
+fn rename_design(server: &mut Server, c: &mut Client, name: &str) {
+    let mut d = c.document().clone();
+    d.name = name.into();
+    let m = c.edit(&d).unwrap().unwrap();
+    for o in server.receive(c.id(), m) {
+        if let Outgoing::All(m) | Outgoing::To(_, m) = o {
+            c.receive(m, &figcraft_collab::NoRecompute).unwrap();
+        }
+    }
+}
+
+fn listed(store: &Store, id: &str) -> String {
+    store.listing(&|_| None).into_iter().find(|r| r.info.id == id).map(|r| r.info.name).unwrap_or_default()
+}
+
+/// Renaming the file in the app renames it in the listing (Home, Share, the admin's files), and
+/// the new name is kept on disk. A listing renamed from the admin window stays through other
+/// edits, until the design itself is renamed again.
+#[test]
+fn the_listing_follows_the_design_when_it_is_renamed() {
+    let dir = TempDir::new("follow-name");
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let (id, _, _) = publish(&mut store, "Untitled");
+    let mut server = store.open(&id).unwrap();
+    let mut a = join(&mut server, Access::Edit);
+    store.changed(&id, &mut server);
+    rename_design(&mut server, &mut a, "Test-Share");
+    store.changed(&id, &mut server);
+    assert_eq!(listed(&store, &id), "Test-Share");
+    // The admin window renames the listing; an edit that leaves the design's name keeps it.
+    store.rename(&id, "Client pitch").unwrap();
+    rename(&mut server, &mut a, "Cover");
+    store.changed(&id, &mut server);
+    assert_eq!(listed(&store, &id), "Client pitch");
+    rename_design(&mut server, &mut a, "Pitch v2");
+    store.changed(&id, &mut server);
+    assert_eq!(listed(&store, &id), "Pitch v2");
+    store.flush();
+    drop((server, store));
+    let store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    assert_eq!(listed(&store, &id), "Pitch v2", "kept on disk");
+}

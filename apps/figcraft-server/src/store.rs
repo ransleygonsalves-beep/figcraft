@@ -291,6 +291,9 @@ struct Entry {
     parked: Option<Parked>,
     /// The `opened` time `meta.json` holds ([`TOUCH_EVERY`]).
     opened_written: u64,
+    /// Open: the design's own name as the store last saw it. When it changes (someone renamed the
+    /// file in the app), the listing takes it ([`Store::follow_document_name`]).
+    doc_name: Option<String>,
 }
 
 /// A file everyone left lately, kept loaded so a join soon after neither reads it nor rewrites it
@@ -619,7 +622,7 @@ impl Store {
         }
         let bytes = [SNAPSHOT, LOG].iter().filter_map(|n| fs::metadata(path.join(n)).ok()).map(|m| m.len()).sum();
         let opened_written = meta.opened;
-        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written })
+        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written, doc_name: None })
     }
 
     /// The server key (for managing files).
