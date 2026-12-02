@@ -3,8 +3,8 @@
 //! a copy, so once you are signed in to the team's server:
 //!
 //! - A new design file or board, a template or a file you open goes to the server at once
-//!   (`account.publish`): the server's copy opens in a tab of its own, live, and the local draft it
-//!   came from closes, so one tab is left. While it is on its way a note says so; if the server
+//!   (`account.publish`): its tab becomes the server's copy, live, so one tab is left (a draft
+//!   changed while it was on its way keeps its tab, with the server's copy beside it). While it is on its way a note says so; if the server
 //!   says no, the draft stays open (nothing is lost) and Save tries again.
 //! - Save on a file from the server keeps a version in its history there (`account.saveVersion`)
 //!   instead of a download; on a local draft it puts the draft on the server. File ▸ Save as still
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use egui::{Align2, CornerRadius, Id, Key, RichText, Stroke, Ui, pos2};
 use figcraft_doc::Document;
 use figcraft_engine::accounts::account_file;
-use figcraft_engine::live::{Status, utc_date};
+use figcraft_engine::live::{Access, Status, utc_date};
 use figcraft_engine::online::same_server;
 use serde_json::{Value, json};
 
@@ -69,6 +69,9 @@ pub struct ShareForm {
     pub access: usize,
     /// Why the server refused the last share.
     pub error: Option<String>,
+    /// The last share went to an email with no account: that email and the invite code made for
+    /// it, to send on.
+    pub invite: Option<(String, String)>,
     /// The frame the form last drew in (a gap means the popover opened again: ask again).
     drawn: Option<u64>,
 }
@@ -179,10 +182,16 @@ pub fn settle(app: &mut FigApp) {
             continue;
         };
         let this = |l: &&figcraft_engine::live::Live| account_file(l).is_some_and(|(at, f)| f == file && same_server(&at, &server));
-        let state = app.session.live.iter().filter(this).max_by_key(|l| l.id).map(|l| (l.status.active(), l.syncing() && l.doc_uid.is_some()));
+        let state =
+            app.session.live.iter().filter(this).max_by_key(|l| l.id).map(|l| (l.status.active(), l.syncing().then_some(l.doc_uid).flatten()));
         match state {
-            Some((_, true)) => replace_draft(app, &c),
-            Some((true, false)) => app.ui.team.creating.push(c),
+            // The draft's own tab took the server's copy: it is the file on the server now.
+            Some((_, Some(uid))) if uid == c.draft => {
+                app.toast(trf("Created {name} on your team's server", &[("name", &c.name)]));
+            }
+            // It changed on its way: the server's copy opened beside it.
+            Some((_, Some(_))) => replace_draft(app, &c),
+            Some((true, None)) => app.ui.team.creating.push(c),
             _ => {}
         }
     }
@@ -318,6 +327,52 @@ fn share_form(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, file: &st
     if app.ui.team.share.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame) {
         ask_members(app, &ctx, server, file);
     }
+    // As in Figma, whoever may edit the file shares it; everyone else sees who has access.
+    let editor = app.session.live().client().is_some_and(|c| c.access() == Access::Edit);
+    if editor {
+        add_form(app, ui, t, &ctx, server, file);
+    }
+    ui.add_space(4.0);
+    widgets::label(ui, tr("People with access"), t.text);
+    let options: Vec<String> = LEVELS.iter().map(|&(_, l)| tr(l).to_string()).collect();
+    let mut change: Option<(String, &'static str)> = None;
+    match (app.ui.team.share.members.clone(), app.ui.team.share.note.clone()) {
+        (Some(members), _) => {
+            for m in &members {
+                let (name, email) = (m["name"].as_str().unwrap_or_default(), m["email"].as_str().unwrap_or_default());
+                let owner = m["owner"] == true;
+                let current = if owner { tr("Owner") } else { level(m["access"].as_str().unwrap_or_default()) };
+                ui.horizontal(|ui| {
+                    widgets::label(ui, &format!("{name} ({email})"), t.text_secondary);
+                    if owner || !editor {
+                        widgets::label(ui, current, t.text_tertiary);
+                        return;
+                    }
+                    if let Some(picked) = widgets::combo_field(ui, Id::unique(("team_member_access", email)), current, 110.0, &options)
+                        && let Some(i) = options.iter().position(|o| *o == picked)
+                    {
+                        change = Some((email.to_string(), LEVELS[i].0));
+                    }
+                    if widgets::button(ui, &trf("Remove {name}", &[("name", &name)]), false, true).clicked() {
+                        change = Some((email.to_string(), "none"));
+                    }
+                });
+            }
+        }
+        (None, Some(note)) => widgets::label(ui, &note, t.text_secondary),
+        (None, None) => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
+    }
+    if let Some((email, access)) = change {
+        share(app, &ctx, server, file, &email, access);
+    }
+    if !editor {
+        widgets::label(ui, tr("Only people who can edit this file can share it."), t.text_tertiary);
+    }
+}
+
+/// Add someone by email: the address, what they may do, Add; an invite to send on when the email
+/// has no account yet.
+fn add_form(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, server: &str, file: &str) {
     widgets::label(ui, tr("Share by email"), t.text);
     let mut email = std::mem::take(&mut app.ui.team.share.email);
     let w = ui.available_width();
@@ -333,25 +388,36 @@ fn share_form(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, file: &st
     let busy = app.session.waiting_for(SHARE);
     let ready = filled && !busy;
     if widgets::button(ui, if busy { tr("Sharing…") } else { tr("Add") }, true, ready).clicked() || (entered && ready) {
-        share(app, &ctx, server, file);
+        let f = &app.ui.team.share;
+        let (email, access) = (f.email.trim().to_string(), LEVELS.get(f.access).map_or("edit", |&(id, _)| id));
+        share(app, ctx, server, file, &email, access);
     }
     if let Some(why) = app.ui.team.share.error.clone() {
         widgets::label(ui, &why, t.danger);
     }
-    ui.add_space(4.0);
-    widgets::label(ui, tr("People with access"), t.text);
-    match (app.ui.team.share.members.clone(), app.ui.team.share.note.clone()) {
-        (Some(members), _) => {
-            for m in &members {
-                let (name, email) = (m["name"].as_str().unwrap_or_default(), m["email"].as_str().unwrap_or_default());
-                let what = if m["owner"] == true { tr("Owner") } else { level(m["access"].as_str().unwrap_or_default()) };
-                widgets::label(ui, &format!("{name} ({email}) · {what}"), t.text_secondary);
+    if let Some((email, code)) = app.ui.team.share.invite.clone() {
+        ui.add_space(4.0);
+        widgets::label(
+            ui,
+            &trf(
+                "{email} has no account yet. Send them this invite code: it works once, within 7 days, for {email} only, and opens this file for them.",
+                &[("email", &email)],
+            ),
+            t.text_secondary,
+        );
+        let mut copied = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&code).monospace().color(t.text));
+            if widgets::button(ui, tr("Copy"), false, true).clicked() {
+                ui.ctx().copy_text(code.clone());
+                copied = true;
             }
+        });
+        if copied {
+            app.toast(tr("Invite code copied"));
         }
-        (None, Some(note)) => widgets::label(ui, &note, t.text_secondary),
-        (None, None) => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
+        widgets::label(ui, tr("They open FigCraft, choose I have an invite, and sign up with that email."), t.text_tertiary);
     }
-    widgets::label(ui, tr("They need an account on this server first: an admin invites them from the Admin window's Invites tab."), t.text_tertiary);
 }
 
 /// What access level `id` (`edit`, `comment`, `view`) is called.
@@ -382,22 +448,31 @@ fn ask_members(app: &mut FigApp, ctx: &egui::Context, server: &str, file: &str) 
     );
 }
 
-/// Let the account with the email typed open `file` with the access picked.
-fn share(app: &mut FigApp, ctx: &egui::Context, server: &str, file: &str) {
+/// Let the account with `email` open `file` with `access` (`edit`, `comment`, `view`), or
+/// (`none`) no longer. An email with no account gets an invite when an admin shares.
+fn share(app: &mut FigApp, ctx: &egui::Context, server: &str, file: &str, email: &str, access: &'static str) {
     let f = &mut app.ui.team.share;
     f.error = None;
-    let email = f.email.trim().to_string();
-    let access = LEVELS.get(f.access).map_or("edit", |&(id, _)| id);
-    let shown = email.clone();
+    f.invite = None;
+    let shown = email.to_string();
     app.run_background_or(
         ctx,
         SHARE,
         json!({"server": server, "file": file, "email": email, "access": access}),
         Box::new(move |app, _, v| {
             let f = &mut app.ui.team.share;
-            f.members = Some(v["members"].as_array().cloned().unwrap_or_default());
+            if let Some(m) = v["members"].as_array() {
+                f.members = Some(m.clone());
+            }
             f.email.clear();
-            app.toast(trf("Shared with {email}", &[("email", &shown)]));
+            let invited = v["invite"]["code"].as_str().map(str::to_string);
+            let said = match (&invited, access) {
+                (Some(_), _) => trf("Invited {email}", &[("email", &shown)]),
+                (None, "none") => trf("Removed {email}", &[("email", &shown)]),
+                (None, _) => trf("Shared with {email}", &[("email", &shown)]),
+            };
+            app.ui.team.share.invite = invited.map(|code| (shown.clone(), code));
+            app.toast(said);
         }),
         Box::new(|app, _, why| app.ui.team.share.error = Some(sentence(&why))),
     );

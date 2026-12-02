@@ -247,17 +247,26 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "account.publish";
-    let doc = s.doc()?.clone();
+    let (doc, draft) = s.ds().map(|ds| (ds.doc.clone(), ds.uid))?;
     let name = string(p, "name").unwrap_or_else(|| doc.name.clone());
-    let snapshot = Replica::new(doc).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
+    let snapshot = Replica::new((*doc).clone()).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
     let (server, replies) = as_me(s, CMD, p, vec![AccountReq::Publish { name, snapshot }])?;
     let Some(AccountReply::Published { file }) = replies.first().cloned() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
-    // The server's copy opens in a tab of its own, so what anyone changes syncs.
+    // The file becomes the server's in its own tab: the server's copy arrives there (with what
+    // changed meanwhile merged in), so there is one tab and what anyone changes syncs. A tab
+    // closed meanwhile gets the server's copy in a tab of its own.
     let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(CMD, SIGN_IN_FIRST))?;
-    join(s, CMD, &server, &file, &token)?;
-    Ok(json!({"server": server, "file": file}))
+    let id = join(s, CMD, &server, &file, &token)?;
+    if s.docs.iter().any(|d| d.uid == draft)
+        && let Some(live) = s.live.sessions_mut().find(|l| l.id == id)
+    {
+        live.doc_uid = Some(draft);
+        live.tab = Some(draft);
+        live.adopt = Some(doc);
+    }
+    Ok(json!({"server": server, "file": file, "document": draft}))
 }
 
 fn members(s: &mut Session, p: &Value) -> Result<Value> {
@@ -276,9 +285,17 @@ fn share(s: &mut Session, p: &Value) -> Result<Value> {
         "none" | "remove" => None,
         a => Some(Access::parse(a).ok_or_else(|| bad(CMD, "`access` is edit, comment, view or none"))?),
     };
-    as_me(s, CMD, p, vec![AccountReq::SetMember { file: file.clone(), email, access }, AccountReq::Members { file }]).map(|(_, r)| match r.get(1) {
-        Some(AccountReply::Members(m)) => json!({"members": m.iter().map(member_json).collect::<Vec<_>>()}),
-        _ => json!({"done": true}),
+    // An email with no account: an admin's share makes an invite for it (`invite`: its code, to
+    // send on), and its account gets the file once it is made.
+    as_me(s, CMD, p, vec![AccountReq::SetMember { file: file.clone(), email, access }, AccountReq::Members { file }]).map(|(server, r)| {
+        let mut out = match r.get(1) {
+            Some(AccountReply::Members(m)) => json!({"members": m.iter().map(member_json).collect::<Vec<_>>()}),
+            _ => json!({"done": true}),
+        };
+        if let Some(AccountReply::Invite { id, code }) = r.first() {
+            out["invite"] = json!({"id": id, "code": code, "server": server});
+        }
+        out
     })
 }
 

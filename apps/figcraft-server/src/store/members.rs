@@ -1,6 +1,11 @@
 //! Who may open a file with an account: its owner (the account that published it), the members
-//! its owner or an admin added (each with edit, comment or view), and every admin. Kept in the
-//! file's `meta.json`; the accounts themselves are in [`crate::accounts`].
+//! added to it (each with edit, comment or view), and every admin. Kept in the file's
+//! `meta.json`; the accounts themselves are in [`crate::accounts`].
+//!
+//! As in Figma, anyone who may edit a file may share it: add people, change their access or
+//! remove them (never the owner). Anyone who may open it sees who else may. Sharing with an email
+//! that has no account makes an invite for that email when an admin shares; its account gets the
+//! file once it is made ([`Store::grant_shares`]).
 
 use figcraft_collab::Change;
 use figcraft_collab::message::{AccountFile, AccountUser, Member};
@@ -9,6 +14,18 @@ use super::{Access, META, Store, write_json};
 
 /// What asking about a file one doesn't manage says.
 const NOT_YOURS: &str = "only the file's owner or an admin can do that";
+/// What sharing a file one may only view or comment on says.
+const NOT_EDITOR: &str = "only someone who can edit this file can share it";
+
+/// What sharing a file did ([`Store::set_member`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Shared {
+    /// An account's access changed.
+    Member,
+    /// The email had no account: an invite for it was made (its id and one-time code), and its
+    /// account gets the file once it is made.
+    Invited { id: String, code: String },
+}
 
 impl Store {
     /// What account `user` may do in `file` now, or `None` when it may not open it.
@@ -27,6 +44,12 @@ impl Store {
     fn manages(&self, user: &AccountUser, file: &str) -> Result<(), String> {
         let e = self.files.get(file).ok_or("this file isn't on the server (it may have been removed)")?;
         if user.admin || e.meta.account_owner == Some(user.id) { Ok(()) } else { Err(NOT_YOURS.into()) }
+    }
+
+    /// Whether `user` may share `file`: change who may open it (anyone who may edit it).
+    fn may_share(&self, user: &AccountUser, file: &str) -> Result<(), String> {
+        self.files.get(file).ok_or("this file isn't on the server (it may have been removed)")?;
+        if self.access_of(user, file) == Some(Access::Edit) { Ok(()) } else { Err(NOT_EDITOR.into()) }
     }
 
     /// The files `user` may open, most recently changed first.
@@ -50,9 +73,12 @@ impl Store {
         out
     }
 
-    /// Who may open `file` (its owner first), as `user` asks.
+    /// Who may open `file` (its owner first), as `user` asks: anyone who may open it.
     pub fn members(&self, user: &AccountUser, file: &str) -> Result<Vec<Member>, String> {
-        self.manages(user, file)?;
+        self.files.get(file).ok_or("this file isn't on the server (it may have been removed)")?;
+        if self.access_of(user, file).is_none() {
+            return Err("you don't have access to this file".into());
+        }
         let e = self.files.get(file).ok_or("the file vanished")?;
         let shown =
             |id: u64, access: Access, owner: bool| self.accounts.user(id).map(|u| Member { user: u.id, email: u.email, name: u.name, access, owner });
@@ -61,10 +87,18 @@ impl Store {
     }
 
     /// Let the account with `email` open `file` with `access`, or (`None`) no longer, as `user`
-    /// asks.
-    pub fn set_member(&mut self, user: &AccountUser, file: &str, email: &str, access: Option<Access>) -> Result<(), String> {
-        self.manages(user, file)?;
-        let target = self.accounts.by_email(email).ok_or("there is no account with that email: invite them to the server first")?;
+    /// asks (someone who may edit it). An email with no account gets an invite when an admin asks.
+    pub fn set_member(&mut self, user: &AccountUser, file: &str, email: &str, access: Option<Access>) -> Result<Shared, String> {
+        self.may_share(user, file)?;
+        let Some(target) = self.accounts.by_email(email) else {
+            let Some(access) = access else { return Err("there is no account with that email".into()) };
+            if !user.admin {
+                return Err("there is no account with that email yet: ask an admin to share the file with them, which invites them".into());
+            }
+            let (id, code) = self.accounts.create_share_invite(email, file, access)?;
+            log::info!("event=share_invite file={file} invite={id} access={}", access.id());
+            return Ok(Shared::Invited { id, code });
+        };
         let path = self.dir(file).join(META);
         let entry = self.entry(file)?;
         if entry.meta.account_owner == Some(target.id) {
@@ -84,7 +118,33 @@ impl Store {
             return Err(format!("couldn't change who may open the file: {e}"));
         }
         log::info!("event=member file={file} user={} access={}", target.id, access.map_or("none", Access::id));
-        Ok(())
+        Ok(Shared::Member)
+    }
+
+    /// Give account `user` the files shared with its email before it was made (from its invite):
+    /// the files it got. One that is gone meanwhile is skipped, and so is one it has access to
+    /// already at that level or above.
+    pub fn grant_shares(&mut self, user: u64, shares: &[(String, Access)]) -> Vec<String> {
+        let mut got = Vec::new();
+        for (file, access) in shares {
+            let path = self.dir(file).join(META);
+            let Ok(entry) = self.entry(file) else { continue };
+            if entry.meta.account_owner == Some(user) || entry.meta.members.get(&user).is_some_and(|a| a.covers(*access)) {
+                continue;
+            }
+            let before = entry.meta.members.insert(user, *access);
+            if let Err(e) = write_json(&path, &entry.meta) {
+                match before {
+                    Some(a) => entry.meta.members.insert(user, a),
+                    None => entry.meta.members.remove(&user),
+                };
+                log::warn!("event=share_grant_failed file={file} user={user} error={e}");
+                continue;
+            }
+            log::info!("event=member file={file} user={user} access={} via=invite", access.id());
+            got.push(file.clone());
+        }
+        got
     }
 
     /// Keep a new file, owned by account `user`: its id.
