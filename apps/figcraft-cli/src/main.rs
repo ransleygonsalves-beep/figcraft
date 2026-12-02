@@ -179,6 +179,16 @@ fn mcp(attach: Option<&str>, timeout: Option<u64>, roots: Option<figcraft_engine
                 eprintln!("signed in to {} with {}", c.server, c.from);
             }
             let session = account::session_with(creds.as_ref());
+            // The person allowed Remove background's model in Claude's settings for FigCraft
+            // (the Claude Desktop extension's install screen sets FIGCRAFT_ALLOW_REMOVE_BACKGROUND;
+            // packaging/claude): the same consent the app's Remove background window records. The
+            // agent can't set its own environment, so it still can't turn the download on.
+            if std::env::var("FIGCRAFT_ALLOW_REMOVE_BACKGROUND").is_ok_and(|v| matches!(v.trim(), "1" | "true")) {
+                match figcraft_engine::cutout::allow_download() {
+                    Ok(()) => eprintln!("Remove background: the model may be downloaded (allowed in Claude's settings)"),
+                    Err(e) => eprintln!("Remove background: couldn't record that the model may be downloaded: {e}"),
+                }
+            }
             // The files the agent opens or saves join the app's recent files (`pref.agentRecents`).
             // Attached, the app keeps them itself.
             Box::new(figcraft_mcp::Headless::with_session(session).with_recents(Box::new(files::app_recents)))

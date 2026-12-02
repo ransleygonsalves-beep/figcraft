@@ -1,0 +1,49 @@
+{
+  "manifest_version": "0.3",
+  "name": "figcraft",
+  "display_name": "FigCraft",
+  "version": "@VERSION@",
+  "description": "Design in FigCraft files on your team's server: Claude opens, edits, comments on and versions the files shared with you, live with the people in them.",
+  "author": { "name": "Kilowott" },
+  "icon": "icon.png",
+  "license": "MIT OR Apache-2.0",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/@BINARY@",
+    "mcp_config": {
+      "command": "${__dirname}/server/@BINARY@",
+      "args": ["mcp"],
+      "env": {
+        "FIGCRAFT_SERVER": "${user_config.server}",
+        "FIGCRAFT_TOKEN": "${user_config.token}",
+        "FIGCRAFT_ALLOW_REMOVE_BACKGROUND": "${user_config.allow_remove_background}"
+      }
+    }
+  },
+  "user_config": {
+    "server": {
+      "type": "string",
+      "title": "Team server",
+      "description": "Your team's FigCraft server.",
+      "default": "@SERVER@",
+      "required": true
+    },
+    "token": {
+      "type": "string",
+      "title": "Token for agents",
+      "description": "In FigCraft: Home > Online > Tokens for agents > make one and copy it. It lets Claude open the files shared with you (never share, delete or administer) and ends after 30 days.",
+      "sensitive": true,
+      "required": true
+    },
+    "allow_remove_background": {
+      "type": "boolean",
+      "title": "Allow Remove background",
+      "description": "Lets FigCraft download its background removal model once (BiRefNet, 214 MB, MIT licence) and run it on this computer when you ask Claude to remove a background.",
+      "default": false,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["@PLATFORM@"]
+  }
+}
