@@ -27,6 +27,7 @@ impl Services for Picker {
 struct Temp(PathBuf);
 
 impl Temp {
+    #[allow(clippy::disallowed_methods)] // a native test: std's clock is fine off the browser
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

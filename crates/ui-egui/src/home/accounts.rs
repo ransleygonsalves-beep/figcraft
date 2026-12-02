@@ -286,10 +286,11 @@ fn ask_agents(app: &mut FigApp, ctx: &egui::Context) {
     );
 }
 
-/// Days from now until `expires` (Unix seconds), at least 0.
+/// Days from now until `expires` (Unix seconds), at least 0. The engine's clock: `std`'s panics in
+/// the browser build (Admin ▸ Invites stopped the page there).
 fn days_left(expires: i64) -> i64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    (expires - now).max(0) / 86_400
+    let now = i64::try_from(figcraft_engine::cmd::comment::now_secs()).unwrap_or(i64::MAX);
+    (expires.saturating_sub(now)).max(0) / 86_400
 }
 
 /// The Tokens for agents window: what a token lets an agent do, yours with End, and making one.

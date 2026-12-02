@@ -488,6 +488,7 @@ fn tab_walks_the_sidebar_in_order_before_a_sections_controls() {
 struct Temp(std::path::PathBuf);
 
 impl Temp {
+    #[allow(clippy::disallowed_methods)] // a native test: std's clock is fine off the browser
     fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

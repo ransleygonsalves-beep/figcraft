@@ -1,0 +1,16 @@
+# The workspace's clippy.toml (clippy reads only the nearest one, so it is repeated here), plus
+# what the browser build can't do: std's wall clock panics on wasm32 (use web_time or the
+# engine's now_secs).
+# Tests may unwrap, expect and panic: a failing assertion is the point of a test. Shipped code may
+# not (workspace lints in Cargo.toml; AGENTS.md › Robustness).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+too-many-arguments-threshold = 10
+disallowed-types = [
+    { path = "egui::ComboBox", reason = "use craft_ui::ComboBox: egui's combo box menu can't grow back while open (egui#5225)" },
+]
+cognitive-complexity-threshold = 30
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "panics in the browser build: use web_time::SystemTime or figcraft_engine::cmd::comment::now_secs" },
+]
