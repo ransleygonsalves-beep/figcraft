@@ -161,10 +161,13 @@ jobs:
         env:
           CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
           CRAFT_FONTS_REQUIRED: "1"
-          # The script stops at 25 MiB, Cloudflare Pages' per-file cap. This build (with the
-          # fonts) is about 27 MiB and is served from our own server, which has no such cap, so
-          # it may be up to 32 MiB here. Hosting it on Cloudflare Pages would need it smaller.
-          FIGCRAFT_WASM_MAX_BYTES: "33554432"
+          # The browser can't download fonts (the desktop app's Google Fonts catalogue is desktop
+          # only), so the families designers use most are built in, from craft-fonts' Latin set.
+          FIGCRAFT_WEB_FONTS: "Roboto, Open Sans, Montserrat, Poppins, Lato, Playfair Display, Merriweather, Source Sans 3"
+          # The script stops at 25 MiB, Cloudflare Pages' per-file cap. This build (with those
+          # fonts) is served from our own server, which has no such cap, compressed (brotli) and
+          # cached for a year, so it may be up to 48 MiB here. Cloudflare Pages would need it smaller.
+          FIGCRAFT_WASM_MAX_BYTES: "50331648"
         run: bash packaging/web/package.sh
       - uses: actions/upload-artifact@v7.0.2
         with:

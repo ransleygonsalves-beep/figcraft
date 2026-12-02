@@ -10,12 +10,6 @@
 
 const LOADING_ID = "figcraft_loading";
 const STALL_MS = 20000;
-const MB = 1000 * 1000;
-
-function mb(bytes) {
-  return (bytes / MB).toFixed(1);
-}
-
 export default function figcraftLoader() {
   const root = document.getElementById(LOADING_ID);
   let status, bar, fill, retry;
@@ -35,7 +29,7 @@ export default function figcraftLoader() {
     bar = document.createElement("div");
     bar.className = "fc-load-bar";
     bar.setAttribute("role", "progressbar");
-    bar.setAttribute("aria-label", "Downloading FigCraft");
+    bar.setAttribute("aria-label", "Loading FigCraft");
     bar.setAttribute("aria-valuemin", "0");
     bar.setAttribute("aria-valuemax", "100");
     fill = document.createElement("div");
@@ -78,7 +72,7 @@ export default function figcraftLoader() {
         if (Date.now() - lastChange < STALL_MS) return;
         fail(navigator.onLine === false
           ? "You're offline. Reconnect, then try again."
-          : `The download stopped at ${mb(lastBytes)} MB. Check your connection, then try again.`);
+          : "Loading stopped. Check your connection, then try again.");
       }, 1000);
     },
 
@@ -94,9 +88,9 @@ export default function figcraftLoader() {
         bar.setAttribute("aria-valuenow", String(pct));
         status.textContent = current >= total
           ? "Starting FigCraft…"
-          : `Downloading FigCraft… ${pct}% (${mb(current)} of ${mb(total)} MB)`;
+          : `Loading FigCraft… ${pct}%`;
       } else {
-        status.textContent = `Downloading FigCraft… ${mb(current)} MB`;
+        status.textContent = "Loading FigCraft…";
       }
       if (total > 0 && current >= total) {
         downloading = false;
