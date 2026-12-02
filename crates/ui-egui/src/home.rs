@@ -359,7 +359,8 @@ fn recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         open = action_card(ui, t, Icon::Page, tr("Open file"), tr("Open .figcraft, .svg or images"));
     });
     if new_file || new_board {
-        app.run(if new_board { "file.newBoard" } else { "file.new" }, json!({}));
+        // In team mode the new file goes to the team's server.
+        crate::team::new_file(app, new_board);
         app.ui.home = false;
     }
     if open {
@@ -562,6 +563,7 @@ fn template_grid(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: &[&Template]) 
         && app.run("file.newFromTemplate", json!({"template": template.id, "name": tr(template.name)})).is_some()
     {
         app.ui.home = false;
+        crate::team::adopt(app);
     }
 }
 

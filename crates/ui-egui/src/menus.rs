@@ -93,6 +93,8 @@ pub fn invoke(app: &mut FigApp, id: &str) {
             app.run(id, json!({}));
         }
         "file.open" => app.open_dialog(),
+        // In team mode the new file goes to the team's server.
+        "file.new" | "file.newBoard" => crate::team::new_file(app, id == "file.newBoard"),
         // From the keyboard or a menu, typing goes on in the new sticky.
         "board.nextSticky" => {
             app.run(id, json!({"edit": true}));

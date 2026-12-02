@@ -451,6 +451,14 @@ A browser build served for one team can ask for a sign-in before anything else. 
   ("wrong email or password", a lockout) shows under the fields. Once signed in, Home ▸ Online
   lists the team's files; **Sign out**, or the server ending the session, brings the card back.
   Without the meta (or without a server) the page works as before.
+- In team mode, once signed in, files live on the team's server rather than in the browser tab:
+  **New design file**, **New board**, a template and **Open file…** put the file on the server at
+  once and open its copy there (the local draft closes when the copy is open; if the server says
+  no, the draft stays open and says why). **Save** (Ctrl+S) keeps a version in the file's history
+  on the server instead of downloading it, or puts a draft on the server; **Save as** still
+  downloads a `.figcraft` copy. The **Share** popover shares a file by email (edit, comment or
+  view) and lists who has access; join codes aren't offered, since a server with accounts only
+  refuses them.
 - `figcraft-brand-logo` (optional): a picture shown at the top of the card, 168 px wide. A path
   relative to the page or an `https://` address; PNG, JPEG, WebP, GIF or SVG, at most 4 MiB and
   4096 px a side. If it can't be fetched or read, the card shows FigCraft's name instead and the
