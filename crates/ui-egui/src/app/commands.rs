@@ -57,7 +57,7 @@ impl FigApp {
         let msg = e.to_string();
         // A plugin's failure text may carry CR or terminal controls: log it escaped.
         log::warn!("{id}: {}", msg.escape_debug());
-        self.show_error(msg);
+        self.show_error(crate::sign_in::reason(&msg).to_string());
     }
 
     /// Show an error as a toast, kept as the last error.
@@ -105,6 +105,8 @@ impl FigApp {
         let (_, failed) = self.failing.remove(i);
         let msg = e.to_string();
         log::warn!("{id}: {}", msg.escape_debug());
+        // The screen shows the server's reason; the log above keeps the whole error.
+        let msg = crate::sign_in::reason(&msg).to_string();
         self.ui.last_error = Some(msg.clone());
         failed(self, ctx, msg);
     }

@@ -11,7 +11,7 @@ use crate::accounts::Form;
 use crate::home::Section;
 use crate::layers_drag_tests::Ui;
 use crate::live_tests::{flat, has_text, text_center};
-use crate::sign_in::{Mode, SignInUi, Team, can_send, enter, field_id, logo_image, needed, sentence};
+use crate::sign_in::{Mode, SignInUi, Team, can_send, enter, field_id, logo_image, needed, reason, sentence};
 
 const SERVER: &str = "wss://figcraft.example.com/";
 
@@ -98,8 +98,16 @@ fn each_form_is_ready_once_the_server_has_what_it_needs_and_not_twice() {
 
 #[test]
 fn the_servers_reasons_read_as_sentences() {
-    assert_eq!(sentence("wrong email or password"), "Wrong email or password");
+    assert_eq!(sentence("wrong email or password"), "Wrong email or password.");
     assert_eq!(sentence("  "), "");
+    // The network layer's "the server refused: " only says a reason follows: the reason is shown.
+    assert_eq!(
+        sentence("the server refused: this invite doesn't work: it was used, withdrawn or is too old; ask for a new one"),
+        "This invite doesn't work: it was used, withdrawn or is too old; ask for a new one."
+    );
+    assert_eq!(sentence("Already a sentence."), "Already a sentence.");
+    assert_eq!(reason("the server refused: wrong email or password"), "wrong email or password");
+    assert_eq!(reason("the server can't be reached"), "the server can't be reached");
 }
 
 #[test]
