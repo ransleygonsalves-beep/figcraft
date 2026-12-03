@@ -35,7 +35,11 @@ fn the_index_installed_offers_its_families() {
     assert!(downloads_allowed(), "nothing to turn on once the page has a font folder");
     let all = catalog("");
     assert!(!all.is_empty());
-    assert!(all.iter().all(|o| !figcraft_text::has_family(&o.family)), "nothing loaded is offered");
+    // Nothing installed under its own name is offered. (`has_family` is wider: it also finds a
+    // family named with style words, so "Roboto Condensed" counts as Roboto there, but the store's
+    // Roboto Condensed is a family of its own and is offered.)
+    let installed: Vec<String> = figcraft_text::family_names().iter().map(|f| f.to_lowercase()).collect();
+    assert!(all.iter().all(|o| !installed.contains(&o.family.to_lowercase())), "nothing loaded is offered");
     let some = catalog(" SANS ");
     assert!(!some.is_empty() && some.len() < all.len() && some.iter().all(|o| o.family.to_lowercase().contains("sans")));
     let family = small(0);
