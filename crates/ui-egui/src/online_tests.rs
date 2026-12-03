@@ -454,8 +454,11 @@ fn the_team_list_of_the_preferences_server_shows_and_a_row_joins_its_file() {
     let shapes = open(&mut h);
     let asked: Vec<(String, Option<Admin>)> = script.lock().unwrap().asked.clone();
     assert_eq!(asked, [(SERVER.to_string(), Some(Admin::Team))], "only the team list of the Preferences server is asked");
+    assert!(
+        !has_text(&shapes, "Nothing online yet. Use Share on a file to put it online and it is listed here."),
+        "files are listed: the hint for an empty list doesn't show"
+    );
     for t in [
-        "Nothing online yet. Use Share on a file to put it online and it is listed here.",
         "Shared by your team on share.example",
         "Everyone who reaches this server can open these files while they are shared.",
         "Homepage",

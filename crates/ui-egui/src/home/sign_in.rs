@@ -568,8 +568,24 @@ fn refused(app: &mut FigApp, _: &egui::Context, why: String) {
     app.ui.sign_in.focus = Some(Focus::Password);
 }
 
-/// `s` with a capital first letter (the server's reasons start in lower case).
+/// How the network layer starts an error when the server said no (`figcraft-collab-net`'s
+/// `REFUSED`, which it reads back to tell a refusal from a server it couldn't reach).
+const REFUSED: &str = "the server refused: ";
+
+/// The server's own reason in error `msg`, without the network layer's "the server refused: ",
+/// which only says that a reason follows. Logs keep the whole error.
+pub(crate) fn reason(msg: &str) -> &str {
+    msg.strip_prefix(REFUSED).unwrap_or(msg)
+}
+
+/// The server's reason `s` as a sentence: a capital first letter and a full stop (the server's
+/// reasons start in lower case and end without one).
 pub(crate) fn sentence(s: &str) -> String {
-    let mut chars = s.trim().chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    let mut chars = reason(s.trim()).trim().chars();
+    let Some(first) = chars.next() else { return String::new() };
+    let mut s: String = first.to_uppercase().chain(chars).collect();
+    if !s.ends_with(['.', '!', '?']) {
+        s.push('.');
+    }
+    s
 }

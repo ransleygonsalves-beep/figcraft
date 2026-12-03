@@ -362,3 +362,39 @@ fn without_team_mode_new_and_save_are_as_before() {
     assert!(has_text(&s, "Or share it with a code, without accounts:"), "join codes as before");
     assert!(!has_text(&s, "Share by email"));
 }
+
+#[test]
+fn the_file_panel_names_where_the_file_is_and_says_drafts_only_for_a_draft() {
+    let (mut u, _, _) = browser(false);
+    u.app.run("file.new", json!({}));
+    u.app.ui.home = false;
+    assert!(has_text(&texts_now(&mut u), "Drafts"), "a file only in this tab is a draft");
+    let (mut u, script, _) = browser(true);
+    on_server(&mut u, &script);
+    let s = texts_now(&mut u);
+    assert!(!has_text(&s, "Drafts"), "a file on the team's server isn't a draft");
+    assert!(has_text(&s, "figcraft.example.com"), "it names the server it is on");
+    // A page that names the team's workspace: that name.
+    u.app.ui.sign_in.team.as_mut().unwrap().brand_name = Some("Example design workspace".into());
+    assert!(has_text(&texts_now(&mut u), "Example design workspace"));
+}
+
+#[test]
+fn the_online_section_in_team_mode_has_no_hint_about_sharing_from_this_computer() {
+    let (mut u, _, _) = browser(true);
+    u.app.ui.home = true;
+    u.app.ui.home_view.section = crate::home::Section::Online;
+    u.frame(vec![]);
+    let s = texts_now(&mut u);
+    assert!(has_text(&s, "Your team's server"), "the section shows");
+    assert!(!has_text(&s, "Nothing online yet. Use Share on a file to put it online and it is listed here."));
+}
+
+#[test]
+fn a_servers_refusal_shows_its_reason_without_the_network_layers_prefix() {
+    let (mut u, script, _) = browser(true);
+    script.lock().unwrap().refuse = Some("the server refused: this server takes no new files".into());
+    crate::menus::invoke(&mut u.app, "file.new");
+    u.frame(vec![]);
+    assert_eq!(toast(&u), "Couldn't put Untitled on your team's server: this server takes no new files. It stays open here: save to try again.");
+}

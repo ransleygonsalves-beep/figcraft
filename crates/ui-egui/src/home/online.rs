@@ -117,7 +117,13 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
         }
         let files = app.session.prefs.online_files.clone();
         let team = app.session.team().cloned();
-        if files.is_empty() {
+        // The hint is for when nothing is listed at all: not under the files of your team's
+        // server or its team list, and not in team mode, where files go to the team's server by
+        // themselves and its section above says when none are shared with you.
+        let listed = !files.is_empty()
+            || app.ui.account.files.as_ref().is_some_and(|f| !f.is_empty())
+            || team.as_ref().is_some_and(|team| matches!(&team.list, TeamList::Files { files, .. } if !files.is_empty()));
+        if !listed && crate::team::server(app).is_none() {
             ui.add_space(8.0);
             widgets::label(ui, tr("Nothing online yet. Use Share on a file to put it online and it is listed here."), t.text_secondary);
         }

@@ -510,6 +510,9 @@ header would make the browser unpack it, and its checksum would no longer match.
 `packaging/web/.htaccess` (Apache) and `packaging/web/_headers` (Netlify, Cloudflare Pages) carry
 these rules.
 
+Build the folder with `figcraft-font-mirror` (about 2.4 GB for the pinned catalogue): see
+[fonts-mirror.md](fonts-mirror.md) for building it, the Apache rules and updating it on a new pin.
+
 ### The admin panel
 
 Home ▸ Online ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
