@@ -2416,6 +2416,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "figcraft-font-mirror"
+version = "0.19.9"
+dependencies = [
+ "clap",
+ "craft-font-store",
+ "flate2",
+ "serde_json",
+]
+
+[[package]]
 name = "figcraft-format"
 version = "0.19.9"
 dependencies = [
