@@ -1,0 +1,25 @@
+[package]
+name = "figcraft-font-mirror"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Mirrors the pinned Google Fonts index and its font files into a folder a web server serves to FigCraft's browser build (headless, native only)"
+
+[[bin]]
+name = "figcraft-font-mirror"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The pinned index, its URL templates, the HTTP client and the checks a download must pass: the
+# same code the desktop app installs fonts with (craft-libs).
+craft-font-store = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# Gzipping the fake index the tests serve, as the real one is served.
+flate2 = { workspace = true }

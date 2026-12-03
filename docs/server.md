@@ -468,6 +468,13 @@ A browser build served for one team can ask for a sign-in before anything else. 
 Team mode is a convenience, not access control: the server decides who may open what
 (`accounts_only = true` keeps everyone else out; see [going live](#going-live-with-accounts-only)).
 
+#### Fonts from your own server
+
+`figcraft-font-mirror` copies the pinned Google Fonts catalogue (about 2.4 GB) into
+`<web root>/fonts/`, and `<meta name="figcraft-fonts" content="fonts/">` points the page at it:
+see [fonts-mirror.md](fonts-mirror.md) for building, the Apache caching rules and updating it on a
+new pin.
+
 ### The admin panel
 
 Home ▸ Online ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
