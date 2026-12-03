@@ -19,7 +19,8 @@ pub struct Missing {
     pub family: String,
     /// Text layers that use it (0: only a text style or a variable names it).
     pub layers: usize,
-    /// The font store source it can be downloaded from (`Google Fonts`, `Noto`; desktop only).
+    /// The font store source it can be downloaded from (`Google Fonts`, `Noto`; in the browser,
+    /// `Google Fonts` when the page has a font folder).
     pub source: Option<String>,
 }
 
@@ -92,28 +93,44 @@ pub struct Offer {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use download::{allow_downloads, catalog, downloads, downloads_allowed, source};
+#[cfg(target_arch = "wasm32")]
+pub use web_store::{allow_downloads, catalog, downloads, downloads_allowed, loads_by_itself, size_to_ask, source};
 
-/// The browser keeps its built-in fonts: nothing is downloaded there.
-#[cfg(target_arch = "wasm32")]
-mod no_download {
-    pub fn source(_: &str) -> Option<String> {
-        None
-    }
-    pub fn downloads() -> Vec<(String, super::Download)> {
-        Vec::new()
-    }
-    pub fn downloads_allowed() -> bool {
-        false
-    }
-    pub fn allow_downloads() -> std::result::Result<(), String> {
-        Err("fonts aren't downloaded in the browser".into())
-    }
-    pub fn catalog(_: &str) -> Vec<super::Offer> {
-        Vec::new()
-    }
+/// The bytes `family` downloads when the user is asked before it loads. Only the browser asks per
+/// family ([`web_store::ASK_ABOVE`]); the desktop asks once, to turn downloading on.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn size_to_ask(_family: &str) -> Option<u64> {
+    None
 }
-#[cfg(target_arch = "wasm32")]
-pub use no_download::{allow_downloads, catalog, downloads, downloads_allowed, source};
+
+/// Whether `family` loads as soon as text uses it, with nothing to click. Only in the browser, from
+/// the page's font folder ([`web_store`]); on the desktop every download is the user's.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn loads_by_itself(_family: &str) -> bool {
+    false
+}
+
+/// The name of the source `family` comes from in `index` (`Google Fonts`, `Noto`), if any.
+fn source_in(index: &craft_font_store::Index, family: &str) -> Option<String> {
+    index.family(family.trim()).and_then(|f| index.source_of(f)).map(|s| s.name.clone())
+}
+
+/// The families of `index` that aren't installed and whose name contains `query` (ignoring case;
+/// blank: every one), by name; `keys` are its family names in lower case, in its order. A name two
+/// sources share is offered once, from the first, as `font.download` gets it.
+fn offers(index: &craft_font_store::Index, keys: &[String], query: &str) -> Vec<Offer> {
+    let query = query.trim().to_lowercase();
+    let installed: std::collections::HashSet<String> = figcraft_text::family_names().iter().map(|f| f.to_lowercase()).collect();
+    let mut offers: Vec<Offer> = Vec::new();
+    for (family, key) in index.families().iter().zip(keys) {
+        if !key.contains(&query) || installed.contains(key) || offers.last().is_some_and(|o| o.family.eq_ignore_ascii_case(&family.family)) {
+            continue;
+        }
+        let source = index.source_of(family).map(|s| s.name.clone());
+        offers.push(Offer { family: family.family.clone(), source, size: family.size() });
+    }
+    offers
+}
 
 /// Every string value of variable `id` in any mode, following aliases (each variable once).
 fn string_values(vars: &Variables, id: &str) -> Vec<String> {
@@ -190,7 +207,8 @@ fn missing_fonts(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"families": families}))
 }
 
-/// The font commands: `text.missingFonts`, `text.refit`, and on the desktop [`download`]'s.
+/// The font commands: `text.missingFonts`, `text.refit`, and [`download`]'s on the desktop or
+/// [`web_store`]'s in the browser.
 pub fn specs() -> Vec<CommandSpec> {
     #[allow(unused_mut)]
     let mut list = vec![
@@ -211,11 +229,17 @@ pub fn specs() -> Vec<CommandSpec> {
     ];
     #[cfg(not(target_arch = "wasm32"))]
     list.extend(download::specs());
+    #[cfg(target_arch = "wasm32")]
+    list.extend(web_store::specs());
     list
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
+
+// Built for the host's tests too, so its queue and states are tested without a browser.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod web_store;
 
 #[cfg(test)]
 mod tests;

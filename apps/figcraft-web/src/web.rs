@@ -95,6 +95,8 @@ pub fn start() {
                         }
                         figcraft_ui_egui::sign_in::enter(&mut fig, team);
                     }
+                    // `<meta name="figcraft-fonts">`: Google Fonts from the team's server (store_fonts).
+                    crate::store_fonts::start(page_meta("figcraft-fonts").as_deref(), cc.egui_ctx.clone());
                     if let Err(e) = crate::pasted::install(cc.egui_ctx.clone()) {
                         log::error!("couldn't listen for pasted images: {e:?}");
                     }
@@ -241,7 +243,7 @@ fn fetch_logo(url: String, slot: LogoSlot, ctx: egui::Context) {
 }
 
 /// The file at `url`, if the server has it and it is at most `max` bytes.
-async fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
     let response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await.map_err(|e| format!("{e:?}"))?;
     let response: web_sys::Response = response.dyn_into().map_err(|e| format!("{e:?}"))?;
@@ -338,6 +340,9 @@ impl eframe::App for WebShell {
         if crate::local_fonts::take_loaded() {
             self.fig.run("text.refit", serde_json::json!({}));
         }
+        // The Google Fonts families text asked for and those `font.download` queued are fetched;
+        // the Missing fonts window's upkeep fits the text to each once it is in.
+        crate::store_fonts::load_wanted(ui.ctx());
     }
 }
 

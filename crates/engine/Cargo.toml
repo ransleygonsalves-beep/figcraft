@@ -33,9 +33,12 @@ regex = { workspace = true }
 deunicode = { workspace = true }
 same-file = { workspace = true }
 web-time = "1.1.0"
+# The font index, its lookups and file checks build everywhere. The browser fetches the index from
+# the page's font folder (`fonts::web_store`) instead of compiling it in.
+craft-font-store = { workspace = true }
 
-# Downloading a missing font (desktop only; the web keeps its built-in fonts). The bundled index
-# (~620 KB) lets the Missing fonts window tell which fonts can be downloaded without a request.
+# Downloading a missing font on the desktop. The bundled index (~620 KB) lets the Missing fonts
+# window tell which fonts can be downloaded without a request.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-font-store = { workspace = true, features = ["bundled-index"] }
 craft-font-catalog = { workspace = true }

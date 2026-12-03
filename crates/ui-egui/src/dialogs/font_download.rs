@@ -3,11 +3,12 @@
 //! Missing fonts window shows; then `font.download` installs it on a thread of its own, and once
 //! it's installed the family goes on the text it was picked for, as a pick from the menu does.
 //! Closing the window doesn't stop a download under way; the family is then installed but not
-//! applied.
+//! applied. In the browser nothing is turned on (the fonts come from the team's server), but a
+//! family over 20 MB asks first.
 
 use egui::RichText;
 use figcraft_doc::NodeId;
-use figcraft_engine::fonts::{Download, allow_downloads, downloads, downloads_allowed};
+use figcraft_engine::fonts::{Download, allow_downloads, downloads, downloads_allowed, size_to_ask};
 use serde_json::{Value, json};
 
 use crate::FigApp;
@@ -24,23 +25,34 @@ pub struct Pending {
     range: Option<(NodeId, usize, usize)>,
     /// Waiting for the user to allow downloading fonts.
     pub consent: bool,
+    /// Waiting for the user to load a family this large (bytes; the browser).
+    pub large: Option<u64>,
 }
 
 impl Pending {
     pub fn inspect(&self) -> Value {
-        json!({"family": self.family, "consent": self.consent})
+        let mut v = json!({"family": self.family, "consent": self.consent});
+        if let Some(large) = self.large {
+            v["large"] = json!(large);
+        }
+        v
+    }
+
+    /// Waiting for the user's answer, so nothing downloads yet.
+    fn asking(&self) -> bool {
+        self.consent || self.large.is_some()
     }
 }
 
 /// The user picked `family` from the font menu for `ids` (or the `range` being edited): download
-/// it now while downloading is on, else ask first.
+/// it now while downloading is on, else ask first (and before a large family, in the browser).
 pub fn request(app: &mut FigApp, family: String, ids: Vec<NodeId>, range: Option<(NodeId, usize, usize)>) {
     let Ok(uid) = app.session.ds().map(|d| d.uid) else { return };
-    let consent = !downloads_allowed();
-    if !consent {
-        start(app, &family);
+    let pending = Pending { consent: !downloads_allowed(), large: size_to_ask(&family), family, uid, ids, range };
+    if !pending.asking() {
+        start(app, &pending.family);
     }
-    app.ui.font_download = Some(Pending { family, uid, ids, range, consent });
+    app.ui.font_download = Some(pending);
 }
 
 fn start(app: &mut FigApp, family: &str) {
@@ -55,13 +67,14 @@ fn job(family: &str) -> Option<Download> {
 #[derive(Default)]
 struct Clicks {
     consent: Option<bool>,
+    large: Option<bool>,
     retry: bool,
 }
 
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     let Some(pending) = app.ui.font_download.clone() else { return };
     let job = job(&pending.family);
-    if !pending.consent {
+    if !pending.asking() {
         // The Missing fonts window's upkeep runs `font.download` again for a finished download,
         // which fits the text and ends the job; so installed shows as the family being there.
         if job == Some(Download::Installed) || (job.is_none() && figcraft_text::has_family(&pending.family)) {
@@ -99,6 +112,16 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
         None if !open => app.ui.font_download = None,
         None => {}
     }
+    match clicks.large {
+        Some(true) => {
+            start(app, &pending.family);
+            if let Some(p) = app.ui.font_download.as_mut() {
+                p.large = None;
+            }
+        }
+        Some(false) => app.ui.font_download = None,
+        None => {}
+    }
 }
 
 fn body(ui: &mut egui::Ui, t: &Tokens, pending: &Pending, job: Option<&Download>) -> Clicks {
@@ -107,6 +130,10 @@ fn body(ui: &mut egui::Ui, t: &Tokens, pending: &Pending, job: Option<&Download>
     ui.label(RichText::new(&pending.family).strong());
     if pending.consent {
         clicks.consent = crate::missing_fonts::consent_prompt(ui, t);
+        return clicks;
+    }
+    if let Some(size) = pending.large {
+        clicks.large = crate::missing_fonts::large_prompt(ui, t, &pending.family, size);
         return clicks;
     }
     match job {

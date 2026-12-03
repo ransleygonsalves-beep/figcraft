@@ -8,7 +8,7 @@
 //! have it: they install while the user has downloading on, are refused while it is off, and can
 //! never turn it on.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -67,8 +67,7 @@ fn index() -> &'static Index {
 
 /// The name of the source `family` can be downloaded from (`Google Fonts`, `Noto`), if any.
 pub fn source(family: &str) -> Option<String> {
-    let index = index();
-    index.family(family.trim()).and_then(|f| index.source_of(f)).map(|s| s.name.clone())
+    super::source_in(index(), family)
 }
 
 /// The families the font store's index has that aren't installed and whose name contains `query`
@@ -79,17 +78,7 @@ pub fn catalog(query: &str) -> Vec<Offer> {
     // The index's names in lower case, made once (the font menu searches them as the user types).
     static KEYS: OnceLock<Vec<String>> = OnceLock::new();
     let keys = KEYS.get_or_init(|| index.families().iter().map(|f| f.family.to_lowercase()).collect());
-    let query = query.trim().to_lowercase();
-    let installed: HashSet<String> = figcraft_text::family_names().iter().map(|f| f.to_lowercase()).collect();
-    let mut offers: Vec<Offer> = Vec::new();
-    for (family, key) in index.families().iter().zip(keys) {
-        if !key.contains(&query) || installed.contains(key) || offers.last().is_some_and(|o| o.family.eq_ignore_ascii_case(&family.family)) {
-            continue;
-        }
-        let source = index.source_of(family).map(|s| s.name.clone());
-        offers.push(Offer { family: family.family.clone(), source, size: family.size() });
-    }
-    offers
+    super::offers(index, keys, query)
 }
 
 /// Whether the user turned downloading fonts on (the setting is the store's, shared by every

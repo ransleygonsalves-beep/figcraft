@@ -5,9 +5,13 @@
 //! A family the font store has (Google Fonts, Noto) gets a Download button (#754): the first
 //! one asks the user to turn downloading on, then `font.download` installs it on a thread of its
 //! own, and once it's installed the file's text fits the real font and the family leaves the list.
+//!
+//! In the browser with a font folder (`figcraft_engine::fonts::web_store`) a Google Fonts family
+//! loads by itself as text uses it, so the window lists only the families that can't: those the
+//! folder hasn't, those whose download failed, and those over 20 MB, whose Download asks first.
 
 use egui::RichText;
-use figcraft_engine::fonts::{Download, Missing, allow_downloads, downloads, downloads_allowed, missing};
+use figcraft_engine::fonts::{Download, Missing, allow_downloads, downloads, downloads_allowed, loads_by_itself, missing, size_to_ask};
 use serde_json::{Value, json};
 
 use crate::FigApp;
@@ -23,27 +27,35 @@ pub struct Shown {
     pub indexing: bool,
     /// The family whose Download asks the user to turn downloading fonts on.
     pub consent: Option<String>,
+    /// The family whose Download asks the user first because it is large (the browser).
+    pub large: Option<String>,
 }
 
 impl Shown {
     pub fn new(uid: u64, families: Vec<Missing>, indexing: bool) -> Self {
-        Self { uid, families, indexing, consent: None }
+        Self { uid, families, indexing, consent: None, large: None }
     }
 
     pub fn inspect(&self) -> Value {
-        json!({
+        let mut v = json!({
             "families": self.families.iter().map(|m| json!({"family": m.family, "layers": m.layers, "source": m.source})).collect::<Vec<_>>(),
             "indexing": self.indexing,
             "consent": self.consent,
-        })
+        });
+        // Only the browser asks about a large family: listed only while it does.
+        if let Some(large) = &self.large {
+            v["large"] = json!(large);
+        }
+        v
     }
 }
 
 /// After the user opened a file, or imported pages into one (results with a `summary`; not a
 /// placed image or SVG, a file that was open already, or Clear recent): look for missing fonts in
-/// it once that can be told ([`show`]). Not in the browser, which has only its built-in fonts.
+/// it once that can be told ([`show`]). In the browser only with a font folder: without one it
+/// has only its built-in fonts.
 pub fn check_later(app: &mut FigApp, command: &str, result: Option<&Value>) {
-    if !cfg!(target_arch = "wasm32")
+    if (!cfg!(target_arch = "wasm32") || downloads_allowed())
         && matches!(command, "file.open" | "file.openRecent" | "file.import")
         && result.is_some_and(|r| r.get("summary").is_some())
         && let Ok(ds) = app.session.ds()
@@ -55,9 +67,12 @@ pub fn check_later(app: &mut FigApp, command: &str, result: Option<&Value>) {
 /// The window for document `uid`, listing what it misses (even nothing, when asked for).
 fn list(app: &mut FigApp, uid: u64) -> Option<Vec<Missing>> {
     let ds = app.session.docs.iter().find(|d| d.uid == uid)?;
-    let families = missing(&ds.doc);
-    let consent = app.ui.missing_fonts.as_mut().filter(|m| m.uid == uid).and_then(|m| m.consent.take());
-    app.ui.missing_fonts = Some(Shown { consent, ..Shown::new(uid, families.clone(), false) });
+    // A family that loads by itself as text uses it isn't listed, unless its download failed.
+    let jobs = downloads();
+    let failed = |family: &str| jobs.iter().any(|(f, d)| f.eq_ignore_ascii_case(family) && matches!(d, Download::Failed(_)));
+    let families: Vec<Missing> = missing(&ds.doc).into_iter().filter(|m| !loads_by_itself(&m.family) || failed(&m.family)).collect();
+    let (consent, large) = app.ui.missing_fonts.as_mut().filter(|m| m.uid == uid).map(|m| (m.consent.take(), m.large.take())).unwrap_or_default();
+    app.ui.missing_fonts = Some(Shown { consent, large, ..Shown::new(uid, families.clone(), false) });
     Some(families)
 }
 
@@ -114,6 +129,8 @@ struct Clicks {
     download: Option<String>,
     /// The answer to the consent prompt.
     consent: Option<bool>,
+    /// The answer to the large family prompt.
+    large: Option<bool>,
     close: bool,
 }
 
@@ -146,20 +163,33 @@ fn body(ui: &mut egui::Ui, t: &Tokens, shown: &Shown) -> Clicks {
     if shown.consent.is_some() {
         clicks.consent = consent_prompt(ui, t);
     }
+    if let Some(family) = &shown.large {
+        clicks.large = large_prompt(ui, t, family, size_to_ask(family).unwrap_or_default());
+    }
     ui.add_space(12.0);
     clicks.close = crate::widgets::button(ui, tr("Close"), true, true).clicked();
     clicks
 }
 
 /// Download starts at once while downloading is on, else asks the user first; their Allow turns
-/// it on (the only place that does) and starts it.
+/// it on (the only place that does) and starts it. A large family (the browser) asks first too.
 fn act(app: &mut FigApp, clicks: Clicks) {
     if let Some(family) = clicks.download {
-        if downloads_allowed() {
+        if size_to_ask(&family).is_some() {
+            if let Some(shown) = app.ui.missing_fonts.as_mut() {
+                shown.large = Some(family);
+            }
+        } else if downloads_allowed() {
             start(app, &family);
         } else if let Some(shown) = app.ui.missing_fonts.as_mut() {
             shown.consent = Some(family);
         }
+    }
+    if let Some(load) = clicks.large
+        && let Some(family) = app.ui.missing_fonts.as_mut().and_then(|m| m.large.take())
+        && load
+    {
+        start(app, &family);
     }
     let Some(allow) = clicks.consent else { return };
     let Some(family) = app.ui.missing_fonts.as_mut().and_then(|m| m.consent.take()) else { return };
@@ -220,6 +250,38 @@ pub(crate) fn consent_prompt(ui: &mut egui::Ui, t: &Tokens) -> Option<bool> {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if crate::widgets::button(ui, tr("Allow and download"), true, true).clicked() {
+            Some(true)
+        } else if crate::widgets::button(ui, tr("Not now"), false, true).clicked() {
+            Some(false)
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
+/// Asks the user before a family over 20 MB loads (the browser, where nothing else asks):
+/// `Some(true)` when they load it, `Some(false)` for Not now.
+pub(crate) fn large_prompt(ui: &mut egui::Ui, t: &Tokens, family: &str, size: u64) -> Option<bool> {
+    ui.add_space(10.0);
+    crate::widgets::separator(ui);
+    ui.add_space(6.0);
+    ui.label(RichText::new(trf("Load {family}?", &[("family", &family)])).strong());
+    let size = crate::widgets::byte_size(size);
+    ui.add(
+        egui::Label::new(
+            RichText::new(trf(
+                "Its files total {size}, from your team's server. They are kept in this browser, so the next time it loads at once.",
+                &[("size", &size)],
+            ))
+            .color(t.text_secondary)
+            .font(regular(11.0)),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if crate::widgets::button(ui, tr("Load font"), true, true).clicked() {
             Some(true)
         } else if crate::widgets::button(ui, tr("Not now"), false, true).clicked() {
             Some(false)

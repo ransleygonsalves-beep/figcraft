@@ -13,7 +13,9 @@
 //!   changes are kept in the page's storage and open again on the next reload (`recovery.rs`);
 //! - fonts: the built-in ones, and on request (the font menu's "Use fonts installed on this
 //!   computer…", Chromium's Local Font Access) the computer's, each read when text uses it
-//!   (`local_fonts.rs`);
+//!   (`local_fonts.rs`); and with `<meta name="figcraft-fonts" content="fonts/">`, Google Fonts from
+//!   that folder on the page's own server, each family fetched when text uses it or the font menu
+//!   picks it (`store_fonts.rs`, docs/server.md);
 //! - live sessions: it joins sessions a desktop app hosts (File ▸ Join live session…) and files on
 //!   a `figcraft-server`, and publishes files to a server (Share ▸ Online, Share ▸ Publish to
 //!   server…), but can't host a session. A page served over `https://` reaches only `wss://`
@@ -61,6 +63,8 @@ mod recovery;
 mod recovery_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod saved_files;
+#[cfg(target_arch = "wasm32")]
+mod store_fonts;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
