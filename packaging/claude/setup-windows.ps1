@@ -128,11 +128,15 @@ if (-not $didDesktop) { Write-Host '     Claude desktop app: not found (skipped)
 
 $claude = Get-Command claude -ErrorAction SilentlyContinue
 if ($claude -and -not $Test) {
-    & claude mcp remove figcraft -s user 2>$null | Out-Null
+    # Windows PowerShell turns a native command's error output into a stopping error under
+    # ErrorActionPreference Stop, and "no MCP server named figcraft" (nothing to replace yet) is
+    # such output: run Claude's commands with Continue.
+    $ErrorActionPreference = 'Continue'
+    & claude mcp remove figcraft -s user *> $null
     $args_ = @('mcp', 'add', 'figcraft', '-s', 'user')
     if ($allow) { $args_ += @('-e', 'FIGCRAFT_ALLOW_REMOVE_BACKGROUND=1') }
     $args_ += @('--', $Cli, 'mcp')
-    & claude @args_ | Out-Null
+    & claude @args_ *> $null
     if ($LASTEXITCODE -eq 0) { Write-Host '     Claude Code: added (for all your projects).' } else { Write-Host ("     Claude Code: could not add it; run: claude mcp add figcraft -s user -- `"$Cli`" mcp") }
 } elseif (-not $claude) {
     Write-Host '     Claude Code: not found (skipped).'
