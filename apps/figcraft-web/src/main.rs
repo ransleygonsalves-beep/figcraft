@@ -6,7 +6,7 @@
 //!
 //! Differences from the desktop app:
 //! - no TCP control server (browsers can't listen on sockets);
-//! - no native file dialogs yet: the session starts with one new document;
+//! - no native file dialogs yet; the page starts on Home ▸ Recents, with no new document;
 //! - links open in a new browser tab;
 //! - of the preferences, the page keeps only your name across reloads (`kept.rs`);
 //! - an internal error (a panic) can't be caught, so it stops the page: the files with unsaved

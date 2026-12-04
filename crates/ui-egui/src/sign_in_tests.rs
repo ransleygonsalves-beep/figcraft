@@ -11,7 +11,7 @@ use crate::accounts::Form;
 use crate::home::Section;
 use crate::layers_drag_tests::Ui;
 use crate::live_tests::{flat, has_text, text_center};
-use crate::sign_in::{Mode, SignInUi, Team, can_send, enter, field_id, logo_image, needed, reason, sentence};
+use crate::sign_in::{Mode, SignInUi, Team, can_send, enter, field_id, logo_image, needed, reason, sentence, signed_in};
 
 const SERVER: &str = "wss://figcraft.example.com/";
 
@@ -157,16 +157,28 @@ fn enter_in_a_field_sends_a_ready_card() {
 }
 
 #[test]
-fn signing_in_shows_the_teams_files_and_signing_out_brings_the_card_back() {
+fn signing_in_lands_on_recents_and_signing_out_brings_the_card_back() {
     let mut u = team_page();
     use_token(&mut u.app.session.prefs, SERVER, "a-session");
     let s = texts_now(&mut u);
     assert!(!has_text(&s, "Sign in to FigCraft"));
-    assert_eq!(u.app.ui.home_view.section, Section::Online);
+    assert_eq!(u.app.ui.home_view.section, Section::Recents, "Recents, as every launch, not Online");
+    assert!(u.app.session.docs.is_empty(), "and no new untitled file");
     assert_eq!(u.app.inspect()["signIn"]["shown"], false);
     u.app.run("account.signOut", json!({"server": SERVER}));
     let s = texts_now(&mut u);
     assert!(has_text(&s, "Sign in to FigCraft"), "signed out: the card again");
+}
+
+#[test]
+fn the_servers_yes_to_the_card_lands_on_recents_not_online() {
+    let mut u = team_page();
+    u.app.ui.home_view.section = Section::Online;
+    let ctx = u.ctx.clone();
+    signed_in(&mut u.app, &ctx, json!({}));
+    assert_eq!(u.app.ui.home_view.section, Section::Recents);
+    assert!(u.app.ui.home);
+    assert!(u.app.session.docs.is_empty(), "no new untitled file");
 }
 
 #[test]
