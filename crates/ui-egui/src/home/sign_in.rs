@@ -176,12 +176,12 @@ fn busy(app: &FigApp) -> bool {
 }
 
 /// Put the app in team mode for `team`: the sign-in screen shows until you are signed in to its
-/// server, and the home screen opens on Online (the team's files). The logo, when the page names
-/// one, is on its way ([`set_logo`]).
+/// server, and the home screen opens on Recents, as every launch does. The logo, when the page
+/// names one, is on its way ([`set_logo`]).
 pub fn enter(app: &mut FigApp, team: Team) {
     app.ui.sign_in.logo = if team.logo_url.is_some() { Logo::Loading } else { Logo::None };
     app.ui.sign_in.form = Form { server: team.server.clone(), ..Form::default() };
-    app.ui.home_view.section = Section::Online;
+    app.ui.home_view.section = Section::Recents;
     app.ui.sign_in.team = Some(team);
 }
 
@@ -539,7 +539,8 @@ fn ring(ui: &Ui, t: &Tokens, rect: Rect, resp: &Response) {
 }
 
 /// Send the card: the server answers in the background; a yes signs you in (the card goes and Home
-/// ▸ Online shows the team's files), a no shows under the fields with the email kept.
+/// ▸ Recents shows; the team's files are under Online), a no shows under the fields with the email
+/// kept.
 fn submit(app: &mut FigApp, ctx: &egui::Context) {
     let s = &mut app.ui.sign_in;
     let (cmd, params) = s.form.request();
@@ -554,12 +555,12 @@ fn submit(app: &mut FigApp, ctx: &egui::Context) {
     app.run_background_or(ctx, cmd, params, Box::new(signed_in), Box::new(refused));
 }
 
-fn signed_in(app: &mut FigApp, _: &egui::Context, _: Value) {
+pub(crate) fn signed_in(app: &mut FigApp, _: &egui::Context, _: Value) {
     app.ui.sign_in.switch(Mode::SignIn);
     app.ui.sign_in.focus = None;
     app.ui.account.files = None;
     app.ui.home = true;
-    app.ui.home_view.section = Section::Online;
+    app.ui.home_view.section = Section::Recents;
     app.ui.home_view.file_query.clear();
 }
 

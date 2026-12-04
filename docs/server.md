@@ -445,12 +445,13 @@ A browser build served for one team can ask for a sign-in before anything else. 
 ```
 
 - `figcraft-sign-in` = `required` (with `figcraft-server`) turns team mode on: the page opens on a
-  full-page sign-in card for that server instead of a new file, and keeps showing it until you are
-  signed in there. The card also makes an account with an admin's invite code (**I have an
-  invite**) and sets a new password with a reset code (**Forgot password?**). The server's answer
-  ("wrong email or password", a lockout) shows under the fields. Once signed in, Home ▸ Online
-  lists the team's files; **Sign out**, or the server ending the session, brings the card back.
-  Without the meta (or without a server) the page works as before.
+  full-page sign-in card for that server, and keeps showing it until you are signed in there. The
+  card also makes an account with an admin's invite code (**I have an invite**) and sets a new
+  password with a reset code (**Forgot password?**). The server's answer ("wrong email or
+  password", a lockout) shows under the fields. Once signed in, the page lands on Home ▸ Recents,
+  as every launch does, and Home ▸ Online lists the team's files; **Sign out**, or the server
+  ending the session, brings the card back. Without the meta (or without a server) the page works
+  as before.
 - In team mode, once signed in, files live on the team's server rather than in the browser tab:
   **New design file**, **New board**, a template and **Open file…** put the file on the server at
   once and open its copy there (the local draft closes when the copy is open; if the server says

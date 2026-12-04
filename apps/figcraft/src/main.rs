@@ -233,7 +233,7 @@ fn main() -> eframe::Result {
     session.live.links = figcraft_collab_net::links::system();
     session.invite_links_startup();
     let first_run = svc.prefs.is_none() && args.join.is_none();
-    if session.docs.is_empty() && opens_new_file(first_run, session.prefs.start_on_home, port.is_some()) {
+    if session.docs.is_empty() && opens_new_file(first_run, port.is_some()) {
         let _ = session.execute("file.new", &json!({}));
     }
     // The interface language from the first frame on, and for the message when the window can't
@@ -325,12 +325,12 @@ fn main() -> eframe::Result {
     graphics.finish(result, frames, port.is_some())
 }
 
-/// With nothing to open, whether the window starts in a new file rather than on the home screen.
-/// A first run (no settings kept yet) shows the home screen's tips and templates, and later runs
-/// start in a new file unless the preference asks for Home, which `--control` overrides: its
-/// callers expect a document to act on.
-fn opens_new_file(first_run: bool, start_on_home: bool, control: bool) -> bool {
-    !first_run && (!start_on_home || control)
+/// With nothing to open (no files named, nothing recovered), whether the window starts in a new
+/// file rather than on Home ▸ Recents. People land on Recents; only `--control` callers after a
+/// first run get a new file, as they expect a document to act on. A first run (no settings kept
+/// yet) shows the home screen's tips and templates either way.
+fn opens_new_file(first_run: bool, control: bool) -> bool {
+    !first_run && control
 }
 
 /// The title bar FigCraft starts with, decided by the shared craft-window crate so every Craft app
@@ -429,10 +429,10 @@ mod start_tests {
     use super::opens_new_file;
 
     #[test]
-    fn the_home_preference_starts_on_home_except_for_control_callers() {
-        assert!(opens_new_file(false, false, false), "a new file by default");
-        assert!(!opens_new_file(false, true, false), "Home when the preference asks");
-        assert!(opens_new_file(false, true, true), "--control still starts with a document");
-        assert!(!opens_new_file(true, false, false), "a first run shows the home screen");
+    fn a_launch_with_nothing_to_open_lands_on_home_except_for_control_callers() {
+        assert!(!opens_new_file(false, false), "no new untitled file: Home ▸ Recents");
+        assert!(!opens_new_file(true, false), "a first run shows the home screen");
+        assert!(opens_new_file(false, true), "--control still starts with a document");
+        assert!(!opens_new_file(true, true), "a first run with --control shows the home screen, as before");
     }
 }
