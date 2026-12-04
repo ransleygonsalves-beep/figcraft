@@ -378,7 +378,9 @@ fn recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         getting_started(app, ui, t);
     }
     open_files(app, ui, t, "");
-    if crate::home_recents::listed(&app.session.prefs.recent_files).next().is_none() {
+    // In team mode, the files you opened lately on the team's server come first.
+    let team = crate::team::server(app).map_or(0, |server| crate::accounts::team_recents(app, ui, t, &server));
+    if team == 0 && crate::home_recents::listed(&app.session.prefs.recent_files).next().is_none() {
         // A first run: nothing to reopen yet, so offer something to start from.
         subheading(ui, t, tr("Start from a template"));
         let shown: Vec<&Template> = TEMPLATES.iter().take(FIRST_RUN).collect();

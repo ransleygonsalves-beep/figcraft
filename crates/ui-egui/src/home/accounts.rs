@@ -16,6 +16,8 @@ use crate::widgets;
 
 /// A field's width in the forms.
 const FIELD_W: f32 = 280.0;
+/// The most files of the team's server Home ▸ Recents lists.
+const RECENT_SHOWN: usize = 20;
 /// The access levels a member can have, as `account.share` names them.
 const LEVELS: [&str; 3] = ["edit", "comment", "view"];
 
@@ -103,6 +105,13 @@ pub struct AccountUi {
     drawn: Option<u64>,
     /// The server (and account) the files were last asked of: another one asks again.
     asked: Option<String>,
+    /// The files you opened lately on the team's server, last opened first, for Home ▸ Recents in
+    /// team mode (`None`: not asked yet).
+    pub recent: Option<Vec<Value>>,
+    /// The server (and account) Recents were last asked of: another one asks again.
+    recent_asked: Option<String>,
+    /// The frame Home ▸ Recents last drew them in (it asks again after a gap: Home shown again).
+    recent_drawn: Option<u64>,
 }
 
 /// What the Change password window holds while it is open.
@@ -146,6 +155,83 @@ fn refresh(app: &mut FigApp, ctx: &egui::Context) {
         json!({"server": server}),
         Box::new(|app, _, v| app.ui.account.files = Some(v["files"].as_array().cloned().unwrap_or_default())),
     );
+}
+
+impl AccountUi {
+    /// Forget the files the server listed (shared with you, and your recent ones): signed in or
+    /// out, they are asked again.
+    pub fn forget_files(&mut self) {
+        self.files = None;
+        self.recent = None;
+        self.recent_asked = None;
+    }
+}
+
+/// Ask the team's `server` for the files you opened lately (Home ▸ Recents in team mode). A
+/// server from before Recents can't read the request: the list is then empty, with no error shown.
+fn refresh_recent(app: &mut FigApp, ctx: &egui::Context, server: &str) {
+    if app.session.waiting_for("account.recent") {
+        return;
+    }
+    let Some((_, email, _)) = signed_in(app, server) else { return };
+    app.ui.account.recent_asked = Some(format!("{server} {email}"));
+    app.run_background_or(
+        ctx,
+        "account.recent",
+        json!({"server": server, "limit": RECENT_SHOWN}),
+        Box::new(|app, _, v| app.ui.account.recent = Some(v["files"].as_array().cloned().unwrap_or_default())),
+        Box::new(|app, _, _| app.ui.account.recent = Some(Vec::new())),
+    );
+}
+
+/// Home ▸ Recents in team mode: the files you opened lately on the team's `server` (yours only),
+/// last opened first, a row each that opens it under your account's name. They are asked once per
+/// server and account, and again each time Home shows. How many are listed (0 until the server
+/// answers).
+pub fn team_recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str) -> usize {
+    let ctx = ui.ctx().clone();
+    let frame = ctx.cumulative_frame_nr();
+    let now_for = signed_in(app, server).map(|(_, email, _)| format!("{server} {email}"));
+    let shown_again = app.ui.account.recent_drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
+    if shown_again || now_for != app.ui.account.recent_asked {
+        if now_for != app.ui.account.recent_asked {
+            app.ui.account.recent = None;
+        }
+        refresh_recent(app, &ctx, server);
+    }
+    let files: Vec<Value> = app.ui.account.recent.iter().flatten().take(RECENT_SHOWN).cloned().collect();
+    if files.is_empty() {
+        return 0;
+    }
+    super::subheading(ui, t, tr("On your team's server"));
+    let now = figcraft_engine::cmd::comment::now_secs();
+    let mut open = None;
+    for f in &files {
+        let (file, name) = (f["file"].as_str().unwrap_or_default(), f["name"].as_str().unwrap_or_default());
+        let opened = u64::try_from(f["opened"].as_i64().unwrap_or(0)).unwrap_or(0);
+        let detail = trf("Opened {when}", &[("when", &crate::home_recents::ago(now, opened))]);
+        let row = super::FileRow {
+            mark: Some((crate::icons::Icon::Online, t.icon_secondary)),
+            name,
+            ink: t.text,
+            detail: &detail,
+            detail_size: 11.0,
+            detail_ink: t.text_secondary,
+        };
+        if super::listed(ui, t, ui.scope_id().with(("team_recent", file)), 36.0, &row) {
+            open = Some(file.to_string());
+        }
+    }
+    // As a row of the Online section opens it: under your account's name, its join shown here.
+    if let Some(file) = open
+        && let Some(r) = app.run("account.open", json!({"server": server, "file": file}))
+    {
+        app.ui.live.home_join = r["session"].as_u64();
+    }
+    if let Some(session) = app.ui.live.home_join {
+        crate::live::join_status(app, ui, t, session);
+    }
+    files.len()
 }
 
 /// The account part of the Online section.
@@ -210,7 +296,7 @@ fn signed_in_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, (name, 
             ask_agents(app, &ctx);
         }
         if widgets::button(ui, tr("Sign out"), false, true).clicked() {
-            app.run_background(&ctx, "account.signOut", json!({"server": server}), Box::new(|app, _, _| app.ui.account.files = None));
+            app.run_background(&ctx, "account.signOut", json!({"server": server}), Box::new(|app, _, _| app.ui.account.forget_files()));
         }
     });
     ui.add_space(4.0);
@@ -456,7 +542,7 @@ fn form(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
             params,
             Box::new(|app, ctx, _| {
                 app.ui.account.form = None;
-                app.ui.account.files = None;
+                app.ui.account.forget_files();
                 refresh(app, ctx);
             }),
         );

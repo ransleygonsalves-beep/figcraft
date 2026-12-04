@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Event, Modifiers, PointerButton, Pos2, Shape};
 use figcraft_engine::Session;
 use figcraft_engine::accounts::{account_file, use_token};
-use figcraft_engine::figcraft_collab::message::{AccountAuth, AccountReply, AccountReq, AccountUser, ClientMsg, Member, ServerMsg};
+use figcraft_engine::figcraft_collab::message::{AccountAuth, AccountReply, AccountReq, AccountUser, ClientMsg, Member, RecentFile, ServerMsg};
 use figcraft_engine::figcraft_collab::{Client, Limits, Outgoing, Server};
 use figcraft_engine::live::{Access, Event as LiveEvent, HostOptions, LiveLink, Presence, Role, SessionInfo, Status};
 use serde_json::json;
@@ -31,6 +31,8 @@ struct Script {
     refuse: Option<String>,
     /// What the app sent into the live session (edits), for [`confirm`].
     sent: Vec<ClientMsg>,
+    /// A server from before Recents: it can't read their request.
+    old: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -51,6 +53,9 @@ impl LiveLink for TeamServer {
         let mut script = self.0.lock().unwrap();
         if let Some(why) = script.refuse.clone() {
             return Err(why);
+        }
+        if script.old && reqs.iter().any(|r| matches!(r, AccountReq::Recent { .. })) {
+            return Err("the server refused: couldn't read the request".into());
         }
         let replies = reqs.iter().map(reply).collect();
         script.asked.extend(reqs);
@@ -74,6 +79,15 @@ fn reply(req: &AccountReq) -> AccountReply {
         AccountReq::Publish { .. } => AccountReply::Published { file: "f1".into() },
         AccountReq::SaveVersion { .. } => AccountReply::Versions(vec![]),
         AccountReq::Files => AccountReply::Files(vec![]),
+        // Opened five minutes ago.
+        AccountReq::Recent { .. } => AccountReply::Recent(vec![RecentFile {
+            file: "f1".into(),
+            name: "Test-Share".into(),
+            access: Access::Edit,
+            owner: false,
+            updated: 0,
+            opened: i64::try_from(figcraft_engine::cmd::comment::now_secs()).unwrap_or(i64::MAX) - 300,
+        }]),
         AccountReq::Members { .. } => {
             AccountReply::Members(vec![Member { user: 1, email: "ada@example.com".into(), name: "Ada".into(), access: Access::Edit, owner: true }])
         }
@@ -397,4 +411,55 @@ fn a_servers_refusal_shows_its_reason_without_the_network_layers_prefix() {
     crate::menus::invoke(&mut u.app, "file.new");
     u.frame(vec![]);
     assert_eq!(toast(&u), "Couldn't put Untitled on your team's server: this server takes no new files. It stays open here: save to try again.");
+}
+
+/// Home ▸ Recents shown in team mode.
+fn recents_now(u: &mut Ui) -> Vec<Shape> {
+    u.app.ui.home = true;
+    u.app.ui.home_view.section = crate::home::Section::Recents;
+    for _ in 0..3 {
+        u.frame(vec![]);
+    }
+    texts_now(u)
+}
+
+fn asks_recents(r: &AccountReq) -> bool {
+    matches!(r, AccountReq::Recent { .. })
+}
+
+#[test]
+fn team_recents_list_the_files_you_opened_on_the_server_before_the_templates() {
+    let (mut u, script, _) = browser(true);
+    let s = recents_now(&mut u);
+    assert!(has_text(&s, "On your team's server"));
+    assert!(has_text(&s, "Test-Share"), "the file you opened");
+    assert!(has_text(&s, "Opened 5 minutes ago"));
+    assert!(!has_text(&s, "Start from a template"), "no templates while there are files to reopen");
+    assert_eq!(asked(&script, asks_recents), 1, "asked once while Home shows");
+    // A row opens the file under your account, as the Online section's do.
+    click(&mut u, text_center(&s, "Test-Share"));
+    assert!(u.app.ui.live.home_join.is_some(), "its join started");
+    // Coming back to Recents (from another section, or to Home) asks again.
+    u.app.ui.home_view.section = crate::home::Section::Online;
+    u.frame(vec![]);
+    recents_now(&mut u);
+    assert_eq!(asked(&script, asks_recents), 2);
+}
+
+#[test]
+fn a_server_that_cant_list_recents_shows_no_error_and_the_templates() {
+    let (mut u, script, _) = browser(true);
+    script.lock().unwrap().old = true;
+    let s = recents_now(&mut u);
+    assert!(!has_text(&s, "On your team's server"));
+    assert!(has_text(&s, "Start from a template"), "nothing to reopen: templates instead");
+    assert_eq!(toast(&u), "", "no error for an older server");
+}
+
+#[test]
+fn recents_ask_no_server_without_team_mode() {
+    let (mut u, script, _) = browser(false);
+    let s = recents_now(&mut u);
+    assert!(!has_text(&s, "On your team's server"));
+    assert_eq!(asked(&script, asks_recents), 0);
 }
