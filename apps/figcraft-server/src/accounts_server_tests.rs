@@ -779,9 +779,9 @@ fn recents_list_only_the_files_an_account_opened_itself() {
     assert_eq!(ids(got.clone()), [moodboard.clone(), plan.clone()], "last opened first");
     assert_eq!((got[0].name.as_str(), got[0].access, got[0].owner), ("Moodboard", Access::Edit, false));
     assert!(got[0].opened > got[1].opened);
-    assert_eq!(ids(recent(&mut store, dee, &dee_s, 1)), [moodboard.clone()], "at most as many as asked");
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 1)), std::slice::from_ref(&moodboard), "at most as many as asked");
     let mine = recent(&mut store, ada, &ada_s, 20);
-    assert_eq!(ids(mine.clone()), [zed.clone()], "an admin sees only their own opens");
+    assert_eq!(ids(mine.clone()), std::slice::from_ref(&zed), "an admin sees only their own opens");
     assert!(mine[0].owner);
     // An agent acting for Ada opens Plan: that isn't one of Ada's opens. It reads her Recents with
     // at most its token's access.
@@ -789,14 +789,14 @@ fn recents_list_only_the_files_an_account_opened_itself() {
     let agent_s = store.account_session(&agent_t).unwrap().id;
     admit(&mut store, &plan, &agent_t);
     let seen = recent(&mut store, ada, &agent_s, 20);
-    assert_eq!(ids(seen.clone()), [zed.clone()], "an agent's opens aren't recorded");
+    assert_eq!(ids(seen.clone()), std::slice::from_ref(&zed), "an agent's opens aren't recorded");
     assert_eq!(seen[0].access, Access::View, "an agent sees at most its token's access");
     // Plan stops being shared with Dee: it leaves her Recents, and sharing it again doesn't bring
     // the old open back.
     assert_eq!(ask(&mut store, ada, &ada_s, set(&plan, None)), AccountReply::Done);
-    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), [moodboard.clone()]);
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard));
     assert_eq!(ask(&mut store, ada, &ada_s, set(&plan, Some(Access::View))), AccountReply::Done);
-    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), [moodboard.clone()], "the open was forgotten");
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard), "the open was forgotten");
     // Kept across a restart; a file nobody opened has no `opened_by` and loads as before.
     let meta = |f: &str| std::fs::read_to_string(dir.path().join(crate::store::FILES).join(f).join(crate::disk::META)).unwrap();
     assert!(!meta(&untouched).contains("opened_by"), "{}", meta(&untouched));
@@ -804,8 +804,8 @@ fn recents_list_only_the_files_an_account_opened_itself() {
     drop(store);
     assert!(meta(&moodboard).contains("opened_by"), "written when the server stops");
     let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
-    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), [moodboard.clone()]);
-    assert_eq!(ids(recent(&mut store, ada, &ada_s, 20)), [zed.clone()]);
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard));
+    assert_eq!(ids(recent(&mut store, ada, &ada_s, 20)), std::slice::from_ref(&zed));
     let ada_user = store.accounts().user(ada).unwrap();
     assert!(store.account_files(&ada_user).iter().any(|f| f.file == untouched), "the old meta.json loads");
 }
