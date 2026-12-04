@@ -8,7 +8,9 @@
 //! its requests through the app's link ([`NetRequest::Account`]) and keep what it says.
 
 use figcraft_collab::Replica;
-use figcraft_collab::message::{ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, Member, VersionInfo};
+use figcraft_collab::message::{
+    ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, Member, RecentFile, VersionInfo,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -134,6 +136,10 @@ fn file_json(f: &AccountFile) -> Value {
     json!({"file": f.file, "name": f.name, "access": f.access.id(), "owner": f.owner, "updated": f.updated})
 }
 
+fn recent_json(f: &RecentFile) -> Value {
+    json!({"file": f.file, "name": f.name, "access": f.access.id(), "owner": f.owner, "updated": f.updated, "opened": f.opened})
+}
+
 fn member_json(m: &Member) -> Value {
     json!({"user": m.user, "email": m.email, "name": m.name, "access": m.access.id(), "owner": m.owner})
 }
@@ -190,6 +196,15 @@ fn files(s: &mut Session, p: &Value) -> Result<Value> {
     let (server, replies) = as_me(s, "account.files", p, vec![AccountReq::Files])?;
     let Some(AccountReply::Files(files)) = replies.first() else { return Err(EngineError::Other("the server answered something else".into())) };
     Ok(json!({"server": server, "files": files.iter().map(file_json).collect::<Vec<_>>()}))
+}
+
+/// The files you opened lately on the server, last opened first (your own opens only, an admin's
+/// too). A server from before Recents can't read the request: the command fails.
+fn recent(s: &mut Session, p: &Value) -> Result<Value> {
+    let limit = num(p, "limit").filter(|n| *n >= 1.0).map_or(20, |n| n.min(50.0) as u32);
+    let (server, replies) = as_me(s, "account.recent", p, vec![AccountReq::Recent { limit }])?;
+    let Some(AccountReply::Recent(files)) = replies.first() else { return Err(EngineError::Other("the server answered something else".into())) };
+    Ok(json!({"server": server, "files": files.iter().map(recent_json).collect::<Vec<_>>()}))
 }
 
 /// Join `file` on `server` with the session `token` for command `cmd`: the new session, which
@@ -541,6 +556,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{server?}  the files shared with your account (an admin: every file), most recently changed first: {server, files: [{file, name, access (edit|comment|view), owner, updated}]}",
             false,
             files
+        ),
+        spec!(
+            "account.recent",
+            "Your recent files on the server",
+            "{server?, limit? (default 20, at most 50)}  the files you opened lately with your account (yours only, an admin's too), last opened first: {server, files: [{file, name, access (edit|comment|view), owner, updated, opened}]}",
+            false,
+            recent
         ),
         spec!(
             "account.open",

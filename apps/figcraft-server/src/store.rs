@@ -213,6 +213,10 @@ struct Meta {
     /// When its last version was kept, or its history started (seconds since 1970; 0: not yet).
     #[serde(default, skip_serializing_if = "is_zero")]
     checkpoint: u64,
+    /// When each account last opened it (account id to seconds since 1970): its Recents. Agent
+    /// tokens don't count.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    opened_by: BTreeMap<u64, u64>,
 }
 
 impl Meta {
@@ -291,6 +295,9 @@ struct Entry {
     parked: Option<Parked>,
     /// The `opened` time `meta.json` holds ([`TOUCH_EVERY`]).
     opened_written: u64,
+    /// An account opened it since `meta.json` was last written: `opened_by` is written with the
+    /// next `opened` time.
+    opened_by_dirty: bool,
     /// Open: the design's own name as the store last saw it. When it changes (someone renamed the
     /// file in the app), the listing takes it ([`Store::follow_document_name`]).
     doc_name: Option<String>,
@@ -626,7 +633,7 @@ impl Store {
         }
         let bytes = [SNAPSHOT, LOG].iter().filter_map(|n| fs::metadata(path.join(n)).ok()).map(|m| m.len()).sum();
         let opened_written = meta.opened;
-        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written, doc_name: None })
+        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written, opened_by_dirty: false, doc_name: None })
     }
 
     /// The server key (for managing files).

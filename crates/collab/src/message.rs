@@ -1060,6 +1060,9 @@ pub enum AccountReq {
     Restored { file: String, id: String },
     /// The latest `limit` events of the server's audit log, newest first (an admin asks).
     Activity { limit: u32 },
+    /// The files this account opened lately, last opened first: at most `limit` (the server caps
+    /// it). Only its own opens, admins' too. The answer is [`AccountReply::Recent`].
+    Recent { limit: u32 },
 }
 
 /// One event of the server's audit log as an admin reads it.
@@ -1124,6 +1127,20 @@ pub struct AccountFile {
     pub owner: bool,
     /// When it last changed (Unix seconds).
     pub updated: i64,
+}
+
+/// A file an account opened lately ([`AccountReq::Recent`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentFile {
+    pub file: String,
+    pub name: String,
+    pub access: Access,
+    /// This account owns it (it may share, rename and delete it).
+    pub owner: bool,
+    /// When it last changed (Unix seconds).
+    pub updated: i64,
+    /// When this account last opened it (Unix seconds).
+    pub opened: i64,
 }
 
 /// Someone who may open a file.
@@ -1192,6 +1209,8 @@ pub enum AccountReply {
         expires: i64,
     },
     Activity(Vec<ActivityEntry>),
+    /// The files this account opened lately, last opened first.
+    Recent(Vec<RecentFile>),
 }
 
 /// (days since 1970-01-01, seconds-of-day, nanos) → (proleptic Gregorian year, the same wall-clock
@@ -1330,5 +1349,37 @@ mod tests {
         // cycles and the real year restored, so it keeps the old hand-rolled output instead of
         // falling back to the epoch.
         assert_eq!(utc_date(u64::MAX), "584554051223-11-09 07:00 UTC");
+    }
+
+    /// Recents were added at the end of the account messages: they round-trip in both forms, and
+    /// every message from before keeps its number on the wire (an older peer still reads it).
+    #[test]
+    fn recents_round_trip_and_older_account_messages_keep_their_numbers() {
+        let req = AccountReq::Recent { limit: 20 };
+        let bytes = encode(&req).unwrap();
+        assert_eq!(bytes[..2], [WIRE_VERSION, 25], "the last request");
+        assert_eq!(decode::<AccountReq>(&bytes, 1 << 20).unwrap(), req);
+        let file = RecentFile {
+            file: "f1".into(),
+            name: "Test-Share".into(),
+            access: Access::Edit,
+            owner: false,
+            updated: 1_700_000_000,
+            opened: 1_700_000_300,
+        };
+        let reply = AccountReply::Recent(vec![file.clone()]);
+        let bytes = encode(&reply).unwrap();
+        assert_eq!(bytes[..2], [WIRE_VERSION, 16], "the last reply");
+        assert_eq!(decode::<AccountReply>(&bytes, 1 << 20).unwrap(), reply);
+        assert_eq!(decode_json::<AccountReply>(&encode_json(&reply).unwrap(), 1 << 20).unwrap(), reply);
+        assert_eq!(decode_json::<AccountReq>(&encode_json(&req).unwrap(), 1 << 20).unwrap(), req);
+        // The files list is what it was: number 2, then its files.
+        let listed = AccountFile { file: "f1".into(), name: "Test-Share".into(), access: Access::View, owner: true, updated: 7 };
+        let files = AccountReply::Files(vec![listed]);
+        let bytes = encode(&files).unwrap();
+        assert_eq!(bytes[..2], [WIRE_VERSION, 2]);
+        assert_eq!(decode::<AccountReply>(&bytes, 1 << 20).unwrap(), files);
+        assert_eq!(encode(&AccountReq::Files).unwrap(), [WIRE_VERSION, 2]);
+        assert_eq!(encode(&AccountReq::Activity { limit: 1 }).unwrap(), [WIRE_VERSION, 24, 1]);
     }
 }

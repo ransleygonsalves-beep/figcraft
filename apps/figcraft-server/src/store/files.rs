@@ -131,6 +131,7 @@ impl Store {
             members: std::collections::BTreeMap::new(),
             editors: Vec::new(),
             checkpoint: 0,
+            opened_by: std::collections::BTreeMap::new(),
         };
         let dir = self.dir(&id);
         let written = fs::create_dir_all(&dir)
@@ -149,7 +150,8 @@ impl Store {
         }
         let opened_written = meta.opened;
         let (links, bytes_kept) = (vec![edit.clone(), view.clone()], (bytes.len() + LOG_HEADER) as u64);
-        let entry = Entry { meta, links, log: None, bytes: bytes_kept, forced: 0, parked: None, opened_written, doc_name: None };
+        let entry =
+            Entry { meta, links, log: None, bytes: bytes_kept, forced: 0, parked: None, opened_written, opened_by_dirty: false, doc_name: None };
         self.files.insert(id.clone(), entry);
         let info = self.files.get(&id).map(|e| self.info(&id, e, None)).ok_or("the file vanished")?;
         match ip {
@@ -264,6 +266,7 @@ impl Store {
         if let Some(e) = self.files.get_mut(file) {
             let m = &mut e.meta;
             (m.created, m.updated, m.opened) = (m.created.saturating_sub(secs), m.updated.saturating_sub(secs), m.opened.saturating_sub(secs));
+            m.opened_by.values_mut().for_each(|t| *t = t.saturating_sub(secs));
             e.opened_written = m.opened;
             let _ = write_json(&path, m);
         }
@@ -294,12 +297,12 @@ impl Store {
         }
     }
 
-    /// Write `file`'s `opened` time to its `meta.json`.
+    /// Write `file`'s `opened` time (and who opened it, `opened_by`) to its `meta.json`.
     pub(super) fn write_opened(&mut self, file: &str) {
         let path = self.dir(file).join(META);
         if let Some(e) = self.files.get_mut(file) {
             match write_json(&path, &e.meta) {
-                Ok(()) => e.opened_written = e.meta.opened,
+                Ok(()) => (e.opened_written, e.opened_by_dirty) = (e.meta.opened, false),
                 Err(err) => log::warn!("file {file}: couldn't update {META}: {err}"),
             }
         }

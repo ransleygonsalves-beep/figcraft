@@ -8,12 +8,14 @@
 //! file once it is made ([`Store::grant_shares`]).
 
 use figcraft_collab::Change;
-use figcraft_collab::message::{AccountFile, AccountUser, Member};
+use figcraft_collab::message::{AccountFile, AccountUser, Member, RecentFile};
 
 use super::{Access, META, Store, write_json};
 
 /// What asking about a file one doesn't manage says.
 const NOT_YOURS: &str = "only the file's owner or an admin can do that";
+/// The most recently opened files an account reads at once ([`Store::recent_files`]).
+const MAX_RECENT: u32 = 50;
 /// What sharing a file one may only view or comment on says.
 const NOT_EDITOR: &str = "only someone who can edit this file can share it";
 
@@ -73,6 +75,31 @@ impl Store {
         out
     }
 
+    /// The files `user` opened lately and may still open, last opened first (then by name): at
+    /// most `limit`, and never more than [`MAX_RECENT`]. Only the account's own opens count,
+    /// an admin's too.
+    pub fn recent_files(&self, user: &AccountUser, limit: u32) -> Vec<RecentFile> {
+        let mut out: Vec<RecentFile> = self
+            .files
+            .iter()
+            .filter_map(|(id, e)| {
+                let opened = *e.meta.opened_by.get(&user.id)?;
+                let access = self.access_of(user, id)?;
+                Some(RecentFile {
+                    file: id.clone(),
+                    name: e.meta.name.clone(),
+                    access,
+                    owner: e.meta.account_owner == Some(user.id),
+                    updated: i64::try_from(e.meta.updated).unwrap_or(i64::MAX),
+                    opened: i64::try_from(opened).unwrap_or(i64::MAX),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| b.opened.cmp(&a.opened).then_with(|| a.name.cmp(&b.name)));
+        out.truncate(limit.min(MAX_RECENT) as usize);
+        out
+    }
+
     /// Who may open `file` (its owner first), as `user` asks: anyone who may open it.
     pub fn members(&self, user: &AccountUser, file: &str) -> Result<Vec<Member>, String> {
         self.files.get(file).ok_or("this file isn't on the server (it may have been removed)")?;
@@ -105,16 +132,22 @@ impl Store {
             return Err("that's the file's owner: they always have edit access".into());
         }
         let before = entry.meta.members.clone();
+        let opened_before = entry.meta.opened_by.get(&target.id).copied();
         match access {
             Some(a) => {
                 entry.meta.members.insert(target.id, a);
             }
+            // It leaves their Recents too.
             None => {
                 entry.meta.members.remove(&target.id);
+                entry.meta.opened_by.remove(&target.id);
             }
         }
         if let Err(e) = write_json(&path, &entry.meta) {
             entry.meta.members = before;
+            if let Some(t) = opened_before {
+                entry.meta.opened_by.insert(target.id, t);
+            }
             return Err(format!("couldn't change who may open the file: {e}"));
         }
         log::info!("event=member file={file} user={} access={}", target.id, access.map_or("none", Access::id));

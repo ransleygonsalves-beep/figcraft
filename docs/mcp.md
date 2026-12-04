@@ -146,8 +146,10 @@ It asks for your email and password (the password isn't shown), makes a **token 
 them and keeps it in FigCraft's settings folder, readable only by you; the password's own session
 ends. The token opens your files with at most `--access` (edit, the default; comment; view), can't
 share, manage people, delete or administer, shows as "Claude for <your name>" (`--label`), and ends
-after 30 days. `figcraft-cli mcp` then signs in with it: `account.files`, `account.open`,
-`account.publish`, `account.versions`, `collab.*` and the rest use that server with no parameters.
+after 30 days. `figcraft-cli mcp` then signs in with it: `account.files`, `account.recent`,
+`account.open`, `account.publish`, `account.versions`, `collab.*` and the rest use that server with
+no parameters. `account.recent {limit?}` lists the files your account opened lately, last opened
+first (an agent's own opens aren't recorded, so it shows the ones you opened in the app).
 
 `figcraft-cli account status` checks it; `figcraft-cli account logout` ends it on the server and
 deletes it. `FIGCRAFT_TOKEN` and `FIGCRAFT_SERVER` take the kept token's place when set, for a
