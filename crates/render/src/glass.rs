@@ -12,7 +12,8 @@
 //! ([`rim_light_at`]): fully where the edge faces `light_angle`, none below 0.35 of facing it, 0.6
 //! as much on the opposite side; and a faint gradient runs across the curve, 5% darker where it
 //! faces the light and lighter opposite. `frost` blurs the backdrop first. Distances to the outline come from an exact Euclidean
-//! distance transform of the shape's coverage.
+//! distance transform of the shape's coverage. The layer's fills tint the bent backdrop under the
+//! light, at [`TINT`] of their opacity, instead of covering the glass ([`tints`]).
 //!
 //! The shape's coverage, distances and normals depend only on the shape and the zoom. Once a
 //! later render asks for the same shape at the same zoom they are worked out for the whole shape,
@@ -306,6 +307,56 @@ fn smoothed_units(mut gx: Vec<f32>, mut gy: Vec<f32>, w: usize, h: usize, r: usi
             if len > 1e-4 { (x / len, y / len) } else { (0.0, 0.0) }
         })
         .collect()
+}
+
+/// How strongly a glass layer's fills tint it: each fill paints over the bent backdrop at this
+/// share of its own opacity, under the light. A 100% fill shifts the backdrop a quarter of the way
+/// to its colour and keeps three quarters of its contrast, so the bend still reads through any
+/// fill (an opaque cover was what made glass on a new, grey-filled shape show nothing), while a
+/// fill at 0% leaves the glass clear.
+pub const TINT: f32 = 0.25;
+
+/// Whether node `n`'s fills tint its glass instead of covering it: it has a visible glass effect
+/// and isn't text (whose fills are its letters, drawn over the glass as before) or a group (no
+/// fills of its own).
+pub fn tints(n: &Node) -> bool {
+    !matches!(n.kind, NodeKind::Text(_) | NodeKind::Group)
+        && n.effects.iter().any(|e| e.visible && matches!(e.kind, figcraft_doc::EffectKind::Glass(_)))
+}
+
+/// `n` without its fills (a vector's region paints included): what an export draws as vectors of
+/// a layer whose fills [`tints`] its glass, the tint being in the glass's image.
+pub fn without_fills(n: &Node) -> Node {
+    let mut out = n.clone();
+    out.fills.clear();
+    if let NodeKind::Vector { network } = &mut out.kind {
+        for r in &mut network.regions {
+            if r.fills.is_some() {
+                r.fills = Some(Vec::new());
+            }
+        }
+    }
+    out
+}
+
+/// `fills` (a layer's fills drawn at full strength) at [`TINT`]: the tint by itself, where its
+/// glass draws nothing.
+pub(crate) fn tint_alone(fills: &Pixmap) -> Pixmap {
+    let mut out = fills.clone();
+    for v in out.data_mut() {
+        *v = (f32::from(*v) * TINT).round() as u8;
+    }
+    out
+}
+
+/// `base`, a backdrop pixel seen through glass at coverage `c` (premultiplied, 0–255), under
+/// `fill`, the layer's fills there at full strength, at [`TINT`].
+fn tinted(base: [f32; 4], fill: [u8; 4], c: f32) -> [f32; 4] {
+    // The fills' pixels carry the shape's coverage, which the glass multiplies in again.
+    let k = TINT / c.max(1e-3);
+    let t = fill.map(|v| (f32::from(v) * k).min(255.0));
+    let keep = 1.0 - t[3] / 255.0;
+    std::array::from_fn(|i| t[i].min(t[3]) + base[i] * keep)
 }
 
 /// The bevel along a glass's edge (document units): where the bend eases off before the edge.
@@ -905,8 +956,11 @@ impl Geometry {
 /// The glass of a `w` × `h` layer whose `shape` maps through `xf` (local → layer pixels), from
 /// `back`, its backdrop padded by `pad` pixels each way, at `scale` device pixels per unit. `rect`:
 /// the rounded rectangle the shape is, when it is one, so its fields are worked out in closed form.
-pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>) -> Option<Pixmap> {
+/// `fills`: the layer's fills drawn at full strength in its pixels, which tint the bent backdrop at
+/// [`TINT`] under the light (see [`tints`]).
+pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>, fills: Option<&Pixmap>) -> Option<Pixmap> {
     let EffectFrame { shape, back, pad, size: (w, h), xf, scale } = frame;
+    let fills = fills.filter(|f| f.width() == w && f.height() == h).map(|f| f.data());
     let g = g.sanitized();
     let depth = (g.depth * scale).clamp(1.0, 1024.0);
     let bevel = (BEVEL * scale).min(1024.0);
@@ -982,6 +1036,10 @@ pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>) -> Op
                 (base, 255.0 * intensity * (rim + sheen))
             };
             let i = (y * w as usize + x) * 4;
+            let base = match fills.and_then(|f| f.get(i..i + 4)) {
+                Some(&[fr, fg, fb, fa]) if fa > 0 => tinted(base, [fr, fg, fb, fa], c),
+                _ => base,
+            };
             if let Some(p) = dst.get_mut(i..i + 4) {
                 p.copy_from_slice(&lit(base, add, c));
             }

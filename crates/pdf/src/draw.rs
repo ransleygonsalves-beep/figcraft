@@ -299,6 +299,9 @@ impl<'a> Exporter<'a> {
         if let Some(b) = &back {
             self.place_raster(s, b, 1.0, BlendMode::Normal);
         }
+        // Fills that tint a glass are in its image, under its light.
+        let untinted = (back.is_some() && figcraft_render::glass::tints(n)).then(|| figcraft_render::glass::without_fills(n));
+        let n = untinted.as_ref().unwrap_or(n);
         self.content(s, n, xf, depth, shadows.as_ref().map_or(&[], |sh| sh.inner.as_slice()));
         if op < 1.0 {
             s.pop();

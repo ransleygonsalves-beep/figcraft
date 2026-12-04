@@ -534,11 +534,13 @@ impl W<'_> {
             .attr_opt("filter", fid.as_deref().map(clip_url))
             .attr_opt("clip-path", (isolated || leaf).then_some(inherited.as_deref()).flatten().map(clip_url))
             .open();
-        if backdrop::has_effects(n)
-            && let Some(img) = self.backdrop_image(id, None)
-        {
-            self.body.raw(&img);
+        let back = if backdrop::has_effects(n) { self.backdrop_image(id, None) } else { None };
+        if let Some(img) = &back {
+            self.body.raw(img);
         }
+        // Fills that tint a glass are in its image, under its light.
+        let untinted = (back.is_some() && figcraft_render::glass::tints(n)).then(|| figcraft_render::glass::without_fills(n));
+        let n = untinted.as_ref().unwrap_or(n);
         let (w, h) = (n.width, n.height);
         let outline = match &n.kind {
             NodeKind::Group | NodeKind::Page { .. } => None,

@@ -90,3 +90,17 @@ fn pdf_places_the_backdrop_image() {
     d.get_mut(pane).unwrap().effects = vec![Effect::layer_blur()];
     assert!(both > images(&d, f), "{both}");
 }
+
+/// The fills of a glass layer tint the glass in its image (as in the PNG), and aren't painted over
+/// it as vectors.
+#[test]
+fn pdf_glass_with_a_fill_tints_it_like_the_png() {
+    let (mut d, f, pane) = scene(EffectKind::Glass(Glass::default()));
+    solid(&mut d, pane, "3366CC");
+    let diff = pdf_vs_png(&d, f, pane);
+    assert!(diff <= 3, "{diff}");
+    let fills = |d: &Document| crate::tests::inflated(&crate::export_pdf(d, &[f], &PdfOptions::default()).unwrap()).matches("0.2 0.4 0.8 rg").count();
+    assert_eq!(fills(&d), 0);
+    d.get_mut(pane).unwrap().effects.clear();
+    assert_eq!(fills(&d), 1);
+}

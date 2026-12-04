@@ -727,14 +727,25 @@ pub(crate) fn draw_layer(ctx: &Ctx, pix: &mut Pixmap, n: &Node, parent_xf: Affin
     let lw = w.min(16_384.0) as u32;
     let lh = h.min(16_384.0) as u32;
     // Nested layers hold their pixmaps while the ones inside them draw: within one budget.
-    let Some(_held) = crate::layer_budget::Held::take(lw, lh, 1) else { return };
+    // A glass its fills tint holds them apart too (see below).
+    let tints = crate::glass::tints(n);
+    let Some(_held) = crate::layer_budget::Held::take(lw, lh, if tints { 2 } else { 1 }) else { return };
     let Some(mut layer) = Pixmap::new(lw, lh) else { return };
     let lxf = Affine::translate((-f64::from(lx), -f64::from(ly))) * xf;
     let shape = node_outline(ctx.doc, n);
     // Background blur and glass: the whole backdrop under the layer (every surface below this
     // one, composited), through the shape, under the content.
     let back_shape = if backdrop::has_effects(n) { backdrop::outline(ctx.doc, n) } else { None };
-    let read_backdrop = |pix: &Pixmap| back_shape.as_ref().and_then(|sh| backdrop_layer(ctx, pix, n, sh, (lx, ly), (lw, lh), lxf));
+    // With a glass, the fills tint it (under its light) instead of covering it: drawn apart, at
+    // full strength, for the glass and for the drop shadows, which they cast as before.
+    let fills = tints.then(|| Pixmap::new(lw, lh)).flatten().map(|mut f| {
+        draw_fills(ctx, &mut f, n, lxf);
+        f
+    });
+    let read_backdrop = |pix: &Pixmap| {
+        let at = ((lx, ly), (lw, lh));
+        back_shape.as_ref().and_then(|sh| backdrop_layer(ctx, pix, n, sh, at, lxf, fills.as_ref()))
+    };
     // With drop shadows too, the layer casts them from what it paints, not from the backdrop, and
     // the backdrop is read again once they lie under it (a shadow showing behind is seen through
     // it). Until then, the layer's content sees the backdrop read first under it (#255).
@@ -793,9 +804,20 @@ pub(crate) fn draw_layer(ctx: &Ctx, pix: &mut Pixmap, n: &Node, parent_xf: Affin
         // with the layer effects it will get (a copy only when it gets some).
         let layer_fx =
             n.effects.iter().any(|e| e.visible && matches!(e.kind, EffectKind::LayerBlur(_) | EffectKind::Noise(_) | EffectKind::Texture(_)));
-        let content = (casts && layer_fx).then(|| {
-            let mut c = layer.clone();
-            layer_effects(ctx, &mut c, n, id, lxf);
+        // Fills that tint the glass aren't in the layer: they cast from under the content.
+        let tint = fills.as_ref().filter(|_| casts);
+        let content = (casts && (layer_fx || tint.is_some())).then(|| {
+            let mut c = match tint {
+                Some(f) => {
+                    let mut c = f.clone();
+                    c.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                    c
+                }
+                None => layer.clone(),
+            };
+            if layer_fx {
+                layer_effects(ctx, &mut c, n, id, lxf);
+            }
             c
         });
         let caster = shadow::Caster::new(ctx.doc, n, content.as_ref().unwrap_or(&layer), lxf, ctx.scale);
@@ -820,12 +842,21 @@ pub(crate) fn draw_layer(ctx: &Ctx, pix: &mut Pixmap, n: &Node, parent_xf: Affin
 
 /// Node `n`'s backdrop effects through its backdrop outline `sh`, for its `size` layer at `at` on
 /// `pix` (local → layer pixels through `lxf`): what `pix` holds there now, over what lies under it.
-fn backdrop_layer(ctx: &Ctx, pix: &Pixmap, n: &Node, sh: &shadow::Outline, at: (i32, i32), size: (u32, u32), lxf: Affine) -> Option<Pixmap> {
+/// `fills`: the fills that tint its glass.
+fn backdrop_layer(
+    ctx: &Ctx,
+    pix: &Pixmap,
+    n: &Node,
+    sh: &shadow::Outline,
+    (at, size): ((i32, i32), (u32, u32)),
+    lxf: Affine,
+    fills: Option<&Pixmap>,
+) -> Option<Pixmap> {
     let ((lx, ly), (lw, lh)) = (at, size);
     let pad = backdrop::pad(n, ctx.scale);
     let p = i32::try_from(pad).unwrap_or(0);
     let back = backdrop::backdrop(pix, ctx.under, lx.saturating_sub(p), ly.saturating_sub(p), lw + pad * 2, lh + pad * 2)?;
-    backdrop::effects(n, backdrop::EffectFrame { shape: sh, back: &back, pad, size: (lw, lh), xf: lxf, scale: ctx.scale })
+    backdrop::effects(n, backdrop::EffectFrame { shape: sh, back: &back, pad, size: (lw, lh), xf: lxf, scale: ctx.scale }, fills)
 }
 
 /// Node `n`'s layer blur, noise and texture on its `layer`, in list order.
@@ -893,7 +924,26 @@ fn fill_vector_regions(ctx: &Ctx, pix: &mut Pixmap, n: &Node, network: &figcraft
     }
 }
 
+/// Node `n`'s fills alone (no children, strokes or text), as [`draw_content`] paints them: what
+/// tints its glass ([`crate::glass::tints`]).
+pub(crate) fn draw_fills(ctx: &Ctx, pix: &mut Pixmap, n: &Node, xf: Affine) {
+    if matches!(n.kind, NodeKind::Text(_) | NodeKind::Group | NodeKind::Page { .. }) {
+        return;
+    }
+    if !(figcraft_doc::geometry::is_closed(n) || matches!(n.kind, NodeKind::BooleanOp { .. })) {
+        return;
+    }
+    if let Some(network) = region_painted(n) {
+        fill_vector_regions(ctx, pix, n, network, xf);
+    } else if let Some((path, rule)) = node_outline(ctx.doc, n)
+        && let Some(tp) = ts_path(&path)
+    {
+        fill_with(pix, &tp, &n.fills, n.width, n.height, xf, rule, ctx, None);
+    }
+}
+
 /// Fills, `over_fills`, children (clipped), strokes and text of a node, without opacity/effects.
+/// The fills of a layer whose glass they tint are left to the glass.
 fn draw_content(ctx: &Ctx, pix: &mut Pixmap, n: &Node, xf: Affine, depth: usize, over_fills: OverFills) {
     let doc = ctx.doc;
     let (w, h) = (n.width, n.height);
@@ -972,13 +1022,15 @@ fn draw_content(ctx: &Ctx, pix: &mut Pixmap, n: &Node, xf: Affine, depth: usize,
         }
         _ => {
             let closed = figcraft_doc::geometry::is_closed(n) || matches!(n.kind, NodeKind::BooleanOp { .. });
-            let splatted = ctx.lod && closed && lod::splat_fills(pix, n, xf);
+            // Fills that tint a glass are drawn in it (see [`draw_fills`]), not over it.
+            let filled = closed && !crate::glass::tints(n);
+            let splatted = ctx.lod && filled && lod::splat_fills(pix, n, xf);
             let clips = n.clip && n.kind.is_frame_like() && !n.children.is_empty();
             let styled_network = region_painted(n);
             // The outline fills, clips children to rounded corners and strokes booleans.
             let outline =
                 if styled_network.is_some() || (splatted && !(clips && n.corners.uniform() != Some(0.0))) { None } else { node_outline(doc, n) };
-            if !splatted && closed {
+            if !splatted && filled {
                 if let Some(network) = styled_network {
                     fill_vector_regions(ctx, pix, n, network, xf);
                 } else if let Some((path, rule)) = &outline
@@ -1069,6 +1121,8 @@ fn mask_pixels(ctx: &Ctx, m: &Node, (w, h): (u32, u32), xf: Affine, depth: usize
     let mut mask_px = Pixmap::new(w, h)?;
     let mut m2 = m.clone();
     m2.is_mask = false;
+    // No effects are drawn here: the fills of a glass mask are its fills, not a tint.
+    m2.effects.retain(|e| !matches!(e.kind, EffectKind::Glass(_)));
     let mxf = xf * m2.transform;
     if m.mask_type == figcraft_doc::MaskType::Vector {
         if let Some((outline, rule)) = subtree_outline(ctx.doc, &m2, depth + 1)
