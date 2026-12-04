@@ -191,3 +191,32 @@ fn renaming_the_file_or_the_page_renames_the_tab() {
     u.frame(vec![]);
     assert_eq!(tabs(&u)[0]["name"], "Playground - Calendar", "the names stay when the file closes");
 }
+
+/// Whether the share popover shows ([`crate::live::share_popover`]).
+fn share_popover_open(u: &mut Ui) -> bool {
+    let out = u.frame_output(vec![]);
+    crate::live_tests::has_text(&crate::live_tests::flat(&out.shapes), "Share this file")
+}
+
+#[test]
+fn the_share_button_of_the_preview_pane_and_the_presenter_opens_the_share_popover() {
+    let (mut u, a, ..) = setup();
+    // The pane: its Share icon opens the editor's popover, and pressing it again closes it.
+    u.run("proto.preview", json!({"start": a}));
+    assert!(!share_popover_open(&mut u));
+    click_label(&mut u, "Share");
+    assert!(share_popover_open(&mut u), "the pane's Share opens the popover");
+    click_label(&mut u, "Share");
+    assert!(!share_popover_open(&mut u), "pressed again, it closes");
+    // Presenting: the bar's Share opens it over the prototype.
+    u.run("proto.present", json!({"start": a}));
+    assert!(presenting(&u));
+    click_label(&mut u, "Share: live session, export");
+    assert!(share_popover_open(&mut u), "the presenter's Share opens the popover");
+    // Escape closes the popover and keeps presenting; then it ends the presentation.
+    u.key(pos2(700.0, 500.0), Key::Escape);
+    assert!(!share_popover_open(&mut u));
+    assert!(presenting(&u), "Escape closed only the popover");
+    u.key(pos2(700.0, 500.0), Key::Escape);
+    assert!(!presenting(&u));
+}

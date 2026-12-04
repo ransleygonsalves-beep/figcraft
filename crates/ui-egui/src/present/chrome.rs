@@ -23,6 +23,9 @@ pub(super) enum BarAction {
     Inspect,
     /// Hide UI: hide or show the bars (the Options menu, Cmd/Ctrl+\).
     HideUi,
+    /// The Share button. Never returned: the editor's share popover opens on it, from the
+    /// callers (they have the app), as [`player`] hands them the button.
+    Share,
 }
 
 pub struct PresentTab {
@@ -67,9 +70,16 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
             .frame(egui::Frame::NONE.fill(t.panel).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| inspect_panel(app, ui, &pres));
     }
+    let mut share = None;
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-        action = player(&mut pres, ui, ui.max_rect(), now, Chrome { keys: !typing, ..FULL }).or(action);
+        let (bar, button) = player(&mut pres, ui, ui.max_rect(), now, Chrome { keys: !typing, ..FULL });
+        (action, share) = (bar.or(action), button);
     });
+    // Escape closes the share popover while it is open, not the presentation.
+    let sharing = share.as_ref().is_some_and(crate::a11y::menu_open);
+    if let Some(button) = &share {
+        crate::live::share_popover(app, button);
+    }
     let picked_device = if pres.view.hide_ui { None } else { navigation_bar(&mut pres, &ctx, now) };
     // Keys the prototype left alone: C shows the comments, F fills the screen.
     if !typing {
@@ -97,6 +107,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
     // Escape with no draft or thread open turns the comment mode off and keeps the presentation.
     let cu = &app.ui.comments;
     if live
+        && !sharing
         && pres.view.comments
         && pres.link_notice.is_none()
         && cu.open.is_none()
@@ -125,7 +136,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         choose_device(app, &mut pres, &device);
     }
     app.ui.present = Some(pres);
-    if action == Some(BarAction::Close) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if action == Some(BarAction::Close) || (!sharing && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
         if let Some(id) = app.ui.present_active {
             crate::tabs::close_present(app, id);
         } else {
@@ -433,7 +444,7 @@ pub fn show_pane(app: &mut FigApp, ctx: &egui::Context) {
     let typing = ds.text_edit.is_some() || crate::a11y::field_focused(ctx);
     let chrome = Chrome { pane: true, bar_h: 36.0, pad: 12.0, round: style.visuals.window_corner_radius.nw, keys: !typing };
     poll_pads(app, &mut pane.player, ctx);
-    let mut action = None;
+    let (mut action, mut share) = (None, None);
     egui::Window::new(tr("Prototype preview"))
         .id(pane_id())
         .title_bar(false)
@@ -446,8 +457,12 @@ pub fn show_pane(app: &mut FigApp, ctx: &egui::Context) {
         .frame(egui::Frame::window(&style).fill(t.panel).inner_margin(egui::Margin::same(0)))
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-            action = player(&mut pane.player, ui, rect, now, chrome);
+            (action, share) = player(&mut pane.player, ui, rect, now, chrome);
         });
+    // The editor's share popover, on the pane's Share button.
+    if let Some(button) = &share {
+        crate::live::share_popover(app, button);
+    }
     finish(app, &mut pane.player);
     link_notice(app, &mut pane.player, ctx, pane_id().with("link_notice"));
     match action {

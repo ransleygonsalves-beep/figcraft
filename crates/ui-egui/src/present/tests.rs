@@ -712,9 +712,9 @@ fn pane_bar_buttons_paint_16pt() {
     let mut p = player_on(d, a);
     let pane = Chrome { pane: true, bar_h: 32.0, pad: 12.0, round: 8, keys: false };
     let painted = painted_rects(None, |ui| {
-        player(&mut p, ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0)), 0.0, pane);
+        let _ = player(&mut p, ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0)), 0.0, pane);
     });
-    for icon in [Icon::Close, Icon::Play, Icon::Reset] {
+    for icon in [Icon::Close, Icon::Export, Icon::Play, Icon::Reset] {
         assert!(paints_icon_at_button_size(&painted, icon), "{icon:?} is not 16 pt");
     }
 }
