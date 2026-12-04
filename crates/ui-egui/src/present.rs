@@ -309,6 +309,9 @@ pub struct Presenter {
     /// Small current-screen preview in the full-window bar, cached until its content changes.
     bar_thumb: Option<(NodeId, usize, egui::TextureHandle)>,
     arrived: f64,
+    /// Motion: each frame showing that has a timeline, and the time on it the display shows
+    /// ([`Presenter::step_motion`]).
+    motion: Vec<(NodeId, f64)>,
     delays_fired: HashSet<(NodeId, usize)>,
     /// When each instance last changed variant (Change to): its After delay timers count from then.
     swapped: HashMap<NodeId, f64>,
@@ -396,6 +399,7 @@ impl Presenter {
             view_at: None,
             bar_thumb: None,
             arrived: -1.0,
+            motion: Vec::new(),
             delays_fired: HashSet::new(),
             swapped: HashMap::new(),
             waiting: Vec::new(),

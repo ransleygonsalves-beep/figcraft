@@ -54,6 +54,10 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     if p.step_fling(now) {
         ctx.request_repaint();
     }
+    // Motion: the frames showing play their timelines (repaints while one still plays).
+    if p.step_motion(now) {
+        ctx.request_repaint();
+    }
     let resp = ui.interact(area, ui.scope_id().with("present_area"), Sense::click_and_drag());
     let over = resp.contains_pointer();
     if let Some(l) = layout(p, area, chrome) {

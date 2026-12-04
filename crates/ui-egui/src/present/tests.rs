@@ -814,3 +814,62 @@ fn a_page_taller_than_the_window_pans_to_the_window_edges() {
     let l = layout(&mut p, area, FULL).unwrap();
     assert!((l.screen.max.y - area.max.y).abs() < 1.0, "at the end the page meets the window's bottom: {:?}", l.screen);
 }
+
+/// A frame with a Motion timeline plays it when presented: its layers move on the player's clock
+/// from when the frame arrived, a timeline that doesn't repeat stops at its end, one that repeats
+/// starts again, and each visit plays it from the start.
+#[test]
+fn a_presented_frame_plays_its_motion_timeline() {
+    use figcraft_doc::motion::{Key, Prop, Timeline, Track, Value as Val};
+    let mut d = Document::new("t");
+    let page = d.add_page("Page 1");
+    let a = d.create(page, NodeKind::Frame, "A", 0.0, 0.0, 400.0, 400.0).unwrap();
+    let ball = d.create(a, NodeKind::Rectangle, "Ball", 0.0, 100.0, 40.0, 40.0).unwrap();
+    let key = |time, x| Key { time, value: Val::Number(x), easing: Easing::Linear };
+    d.get_mut(ball).unwrap().motion = vec![Track { prop: Prop::X, keys: vec![key(0.0, 0.0), key(2.0, 200.0)] }];
+    d.get_mut(a).unwrap().timeline = Some(Timeline { duration: 2.0, repeat: false });
+    let x = |p: &mut Presenter| p.display().unwrap().world_bounds(ball).unwrap().x0;
+
+    let mut p = player_on(d.clone(), a);
+    assert_eq!(x(&mut p), 0.0, "it arrives at the start");
+    assert!(p.step_motion(1.0), "still playing");
+    assert!((x(&mut p) - 100.0).abs() < 1e-6, "halfway at 1 s: {}", x(&mut p));
+    assert!(!p.step_motion(5.0), "done: nothing more to draw");
+    assert!((x(&mut p) - 200.0).abs() < 1e-6, "it stays at the end");
+    assert_eq!(p.doc.as_ref().unwrap().world_bounds(ball).unwrap().x0, 0.0, "the player's design is left as it was");
+    p.restart(a, 6.0);
+    assert_eq!(x(&mut p), 0.0, "a new visit starts it again");
+
+    d.get_mut(a).unwrap().timeline = Some(Timeline { duration: 2.0, repeat: true });
+    let mut p = player_on(d, a);
+    assert!(p.step_motion(2.5), "a repeating timeline keeps playing");
+    assert!((x(&mut p) - 50.0).abs() < 1e-6, "round again at 2.5 s: {}", x(&mut p));
+}
+
+/// A transition plays on through a new copy of a document that shows the same (a live session's
+/// batches from the server), and through an edit to another frame; it stops when the frame it
+/// shows really changes.
+#[test]
+fn a_transition_survives_a_new_copy_of_the_same_document() {
+    let mut d = Document::new("t");
+    let page = d.add_page("Page 1");
+    let a = d.create(page, NodeKind::Frame, "A", 0.0, 0.0, 400.0, 400.0).unwrap();
+    let b = d.create(page, NodeKind::Frame, "B", 500.0, 0.0, 400.0, 400.0).unwrap();
+    let card = d.create(b, NodeKind::Rectangle, "Card", 20.0, 20.0, 100.0, 100.0).unwrap();
+    let c = d.create(page, NodeKind::Frame, "C", 1000.0, 0.0, 400.0, 400.0).unwrap();
+    let mut p = player_on(d.clone(), a);
+    p.go(b, Transition::Dissolve, 0.3, Easing::Linear, 1.0, true, false);
+    assert!(p.anim.is_some());
+
+    p.sync(&Arc::new(d.clone()), 1.05);
+    assert!(p.anim.is_some(), "the same document again");
+    d.get_mut(c).unwrap().name = "C2".into();
+    p.sync(&Arc::new(d.clone()), 1.1);
+    assert!(p.anim.is_some(), "an edit to a frame not showing");
+    assert_eq!(p.current, b);
+
+    d.get_mut(card).unwrap().width = 200.0;
+    p.sync(&Arc::new(d), 1.15);
+    assert!(p.anim.is_none(), "the frame showing changed");
+    assert_eq!(p.current, b);
+}

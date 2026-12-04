@@ -1,3 +1,4 @@
+use super::draw::{Change, change};
 use super::scroll::{apply_scroll, clamp_scroll, fit_viewport, page_settings, raise_fixed, viewport};
 use super::{Anim, Arc, Document, Easing, NodeId, Presenter, Scroller, Snapshot, Transition, Trigger, Value, Visit, json};
 
@@ -26,9 +27,11 @@ impl Presenter {
         let copy = Document::clone(doc);
         self.original = Some(copy.clone());
         self.design = Some(copy);
+        let before = self.doc.take();
         self.relayout();
         if first {
             self.arrived = now;
+            self.motion = self.motion_times(now);
             return;
         }
         if !doc.contains(self.current) {
@@ -44,9 +47,14 @@ impl Presenter {
         self.temp = None;
         // The edit's variants replace the runtime ones: their swap times no longer apply.
         self.swapped.clear();
-        self.anim = None;
-        self.scroll_anim = None;
-        self.stop_scrolling();
+        // A transition, a Scroll to or a fling plays on unless what it shows changed: in a live
+        // session every batch from the server (and the editor's timeline playing) brings a new
+        // copy of the document, mostly with nothing new on the screen.
+        if before.as_ref().is_none_or(|old| self.shows_change(old)) {
+            self.anim = None;
+            self.scroll_anim = None;
+            self.stop_scrolling();
+        }
         self.scroll.retain(|f, _| doc.contains(*f));
         if let Some(laid) = self.doc.as_ref() {
             let clamped: Vec<(NodeId, (f64, f64))> = self.scroll.iter().map(|(f, s)| (*f, clamp_scroll(*s, self.range(laid, *f)))).collect();
@@ -91,21 +99,76 @@ impl Presenter {
         }
     }
 
-    /// The player's document with scroll offsets applied and the presented frame sized to the
-    /// device's screen (cached per revision).
+    /// The player's document with its animated layers posed ([`step_motion`](Self::step_motion)),
+    /// scroll offsets applied and the presented frame sized to the device's screen (cached per
+    /// revision).
     pub(crate) fn display(&mut self) -> Option<Document> {
         if let Some((r, d)) = &self.display
             && *r == self.rev
         {
             return Some(d.clone());
         }
-        let doc = self.doc.as_ref()?;
+        let laid = self.doc.as_ref()?;
+        // Posed before scrolling: a pose sets a layer's position in its parent outright.
+        let posed = (!self.motion.is_empty()).then(|| {
+            let mut d = laid.clone();
+            for (scene, t) in &self.motion {
+                // A pose only fails on a layer that is gone, which then shows as it is.
+                let _ = figcraft_engine::motion::pose(&mut d, *scene, *t);
+            }
+            d
+        });
+        let doc = posed.as_ref().unwrap_or(laid);
         let mut d = apply_scroll(doc, &self.scroll);
         if let Some(vp) = self.screen(doc) {
             fit_viewport(&mut d, self.current, vp);
         }
         self.display = Some((self.rev, d.clone()));
         Some(d)
+    }
+
+    /// Motion: the frames showing that have a timeline (the presented frame, the overlays and the
+    /// ones closing), each at the time `now` is on it. A frame plays it from when it arrived, an
+    /// overlay from when it opened, so each visit starts it again.
+    fn motion_times(&self, now: f64) -> Vec<(NodeId, f64)> {
+        let Some(doc) = self.doc.as_ref() else { return Vec::new() };
+        let overlays = self.overlays.iter().chain(self.closing.iter().map(|(_, o)| o)).map(|o| (o.id, o.opened));
+        std::iter::once((self.current, self.arrived))
+            .chain(overlays)
+            .filter_map(|(id, since)| Some((id, doc.node(id)?.timeline?.at(now - since))))
+            .collect()
+    }
+
+    /// Play the frames' timelines on to `now` (a new revision when the time shown on one moves);
+    /// true while one still plays, so the player draws again (a timeline that doesn't repeat stops
+    /// at its end, posed there).
+    pub(super) fn step_motion(&mut self, now: f64) -> bool {
+        let times = self.motion_times(now);
+        if times != self.motion {
+            self.motion = times;
+            self.rev += 1;
+        }
+        let Some(doc) = self.doc.as_ref() else { return false };
+        self.motion.iter().any(|(id, t)| doc.node(*id).and_then(|n| n.timeline).is_some_and(|tl| tl.repeat || *t < tl.length()))
+    }
+
+    /// Whether the frames showing (the presented one, the overlays and the ones closing) look any
+    /// different in the player's document than in `old`, an earlier layout of it. Animated layers
+    /// count as their timelines start them: the player poses them on its own clock, whatever the
+    /// editor's playhead posed them at.
+    fn shows_change(&self, old: &Document) -> bool {
+        let Some(new) = self.doc.as_ref() else { return true };
+        let at_start = |d: &Document, f: NodeId| {
+            let mut d = d.clone();
+            let _ = figcraft_engine::motion::pose(&mut d, f, 0.0);
+            d
+        };
+        let overlays = self.overlays.iter().chain(self.closing.iter().map(|(_, o)| o)).map(|o| o.id);
+        std::iter::once(self.current).chain(overlays).any(|f| {
+            let animated = [old, new].iter().any(|d| d.node(f).is_some_and(|n| n.timeline.is_some()));
+            let diff = if animated { change(&at_start(old, f), &at_start(new, f), f) } else { change(old, new, f) };
+            diff != Change::Nothing
+        })
     }
 
     /// The player's state for `ui.inspect`.
@@ -173,6 +236,8 @@ impl Presenter {
             figcraft_engine::proto_run::remember_sections(doc, self.current, &mut self.sections);
         }
         self.arrived = now;
+        // The frame shows its timeline's start straight away (a transition to it ends there).
+        self.motion = self.motion_times(now);
         self.delays_fired.clear();
         self.swapped.clear();
         self.waiting.clear();
