@@ -2,12 +2,27 @@
 AddType application/wasm .wasm
 AddType text/javascript .js
 
+# The font folder (`<meta name="figcraft-fonts" content="fonts/">`, docs/server.md): font files
+# named by their sha256 (64 hex characters, no extension) and the pinned index. The index's
+# `.json.gz` is sent as is, never with `Content-Encoding: gzip`: the browser would unpack it and
+# its checksum would no longer match.
+<FilesMatch "^[0-9a-f]{64}$">
+  ForceType font/ttf
+</FilesMatch>
+RemoveEncoding .gz
+AddType application/gzip .gz
+AddType application/json .json
+
 <IfModule mod_deflate.c>
-  AddOutputFilterByType DEFLATE application/wasm text/javascript text/html
+  AddOutputFilterByType DEFLATE application/wasm text/javascript text/html font/ttf application/json
 </IfModule>
 
 <IfModule mod_headers.c>
   <FilesMatch "\.(wasm|js)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+  # Everything in the font folder is named by a checksum or a pinned commit: it never changes.
+  <FilesMatch "^([0-9a-f]{64}|sources\.json|.+\.json\.gz)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
   <FilesMatch "^index\.html$">

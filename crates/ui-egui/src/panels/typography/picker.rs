@@ -153,7 +153,9 @@ pub(crate) fn font_picker(
                 }
                 rows.extend(matches.into_iter().map(PickRow::Family));
                 if !offered.is_empty() {
-                    rows.push(PickRow::Header(tr("Google Fonts and Noto")));
+                    // The browser offers only Google Fonts (the page's font folder).
+                    let header = if cfg!(target_arch = "wasm32") { tr("Google Fonts") } else { tr("Google Fonts and Noto") };
+                    rows.push(PickRow::Header(header));
                     rows.extend(offered.into_iter().map(PickRow::Offer));
                 }
                 let family = |i: usize| rows.get(i).and_then(PickRow::family);

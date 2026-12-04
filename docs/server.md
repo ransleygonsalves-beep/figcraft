@@ -468,12 +468,50 @@ A browser build served for one team can ask for a sign-in before anything else. 
 Team mode is a convenience, not access control: the server decides who may open what
 (`accounts_only = true` keeps everyone else out; see [going live](#going-live-with-accounts-only)).
 
-#### Fonts from your own server
+#### Google Fonts from your server
 
-`figcraft-font-mirror` copies the pinned Google Fonts catalogue (about 2.4 GB) into
-`<web root>/fonts/`, and `<meta name="figcraft-fonts" content="fonts/">` points the page at it:
-see [fonts-mirror.md](fonts-mirror.md) for building, the Apache caching rules and updating it on a
-new pin.
+The browser build has only its built-in fonts, unless its page names a font folder on the same
+site:
+
+```html
+<meta name="figcraft-fonts" content="fonts/">
+```
+
+The folder (relative to the page, or from the site's root such as `/fonts/`; never another site)
+holds a mirror of the Google Fonts index this build pins and the font files it lists. Then the
+font menu lists the Google Fonts families under **Google Fonts**, and a family loads when a file's
+text uses it, or when someone picks it from the menu: no prompt, since the files come from your
+own server. A family whose files total more than 20 MB asks first. A file that uses a Google
+Fonts family loads it for everyone who opens it; the Missing fonts window lists only the
+families it can't load (not in Google Fonts, too large to load unasked, or failed). Without the
+meta tag the page works as before.
+
+The folder's layout (every file is immutable):
+
+| Path | What |
+|---|---|
+| `fonts/index/<commit>/sources.json` | the index repository's `sources.json` at the pinned commit (`craft_font_store::PINNED_INDEX`); the page checks its sha256 against the pin |
+| `fonts/index/<commit>/indexes/google-fonts.json.gz` | the Google Fonts index, at the `gz_path` `sources.json` names; checked against its size and sha256 there |
+| `fonts/files/<sha256>` | each font file, named by its sha256 in lowercase hex as the index lists it |
+
+Each file is checked (size, sha256, that it is a font) before it is used, and kept in the
+browser's Cache Storage (cache `figcraft-fonts-v1`), so a family loads from there on the next
+visit. Cache Storage works only on a page served over `https://` (or from `localhost`); elsewhere
+the files are fetched on each visit.
+
+Serve the folder with long-lived caching and the index's `.gz` as is: a `Content-Encoding: gzip`
+header would make the browser unpack it, and its checksum would no longer match.
+
+- `Cache-Control: public, max-age=31536000, immutable` on everything in it;
+- `Content-Type: font/ttf` for `fonts/files/*` (compression helps: TrueType files shrink by about
+  half);
+- `Content-Type: application/gzip` and no `Content-Encoding` for `*.json.gz`.
+
+`packaging/web/.htaccess` (Apache) and `packaging/web/_headers` (Netlify, Cloudflare Pages) carry
+these rules.
+
+Build the folder with `figcraft-font-mirror` (about 2.4 GB for the pinned catalogue): see
+[fonts-mirror.md](fonts-mirror.md) for building it, the Apache rules and updating it on a new pin.
 
 ### The admin panel
 

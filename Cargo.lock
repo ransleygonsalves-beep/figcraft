@@ -2683,6 +2683,7 @@ name = "figcraft-web"
 version = "0.19.9"
 dependencies = [
  "base64 0.22.1",
+ "craft-font-store",
  "craft-web-api",
  "craft-web-host",
  "eframe",

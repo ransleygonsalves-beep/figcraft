@@ -633,6 +633,14 @@ pub struct FontDb {
     wanted: Vec<usize>,
     /// Browser fonts asked for whose bytes haven't come.
     asked: std::collections::BTreeSet<usize>,
+    /// Families of the font index the page serves (the browser's Google Fonts) with no face loaded:
+    /// lower-case family → the index's spelling. The font list doesn't show them; text in one asks
+    /// for it ([`take_wanted_remote`]).
+    remote: BTreeMap<String, String>,
+    /// Index families text asked for, not yet taken by the browser layer.
+    wanted_remote: Vec<String>,
+    /// Index families asked for (each once, so a family whose files didn't come isn't asked again).
+    asked_remote: std::collections::BTreeSet<String>,
     /// Bumped whenever families may have come or gone, so `names` is made again.
     generation: u64,
     /// Name lookups worked out as of a generation ([`key`](Self::key), [`resolve`](Self::resolve)).
@@ -740,15 +748,7 @@ impl FontDb {
 
     fn add_bytes_with(&mut self, bytes: Vec<u8>, loaded: bool) -> Vec<Arc<Face>> {
         let shared = Arc::new(bytes);
-        let count = match FileRef::new(shared.as_slice()) {
-            // A collection's header may name any number of faces, each a few bytes pointing at
-            // the same tables, and every face keeps its own character map: at most
-            // [`MAX_COLLECTION_FACES`] of them are loaded.
-            Ok(FileRef::Collection(c)) => c.len().min(MAX_COLLECTION_FACES),
-            Ok(FileRef::Font(_)) => 1,
-            Err(_) => 0,
-        };
-        (0..count)
+        (0..face_count_in(&shared))
             .filter_map(|i| Face::from_bytes(FontBytes::Shared(shared.clone()), i, None, None))
             .map(|f| if loaded { self.add_loaded(f) } else { self.add(f) })
             .collect()
@@ -1031,7 +1031,8 @@ impl FontDb {
         Some(bytes)
     }
 
-    /// The best face for `family` + `style` (exact style name, else nearest weight/italic).
+    /// The best face for `family` + `style` (exact style name, else nearest weight/italic). A
+    /// family of the page's font index with no face yet is asked for ([`take_wanted_remote`]).
     pub fn find(&mut self, family: &str, style: &str) -> Option<Arc<Face>> {
         let (family, style) = self.resolve(family, style);
         let (family, style) = (family.as_str(), style.as_str());
@@ -1041,7 +1042,56 @@ impl FontDb {
         if self.waiting_local(&self.key(family)).next().is_some() && !self.best(family, style).is_some_and(|f| has_style(&f, style)) {
             self.load_family(family, Some(style));
         }
-        self.best(family, style)
+        let found = self.best(family, style);
+        if found.is_none() {
+            let key = self.key(family);
+            self.want_remote(&key);
+        }
+        found
+    }
+
+    /// Offer the families of the font index the page serves: text in one that has no face asks
+    /// for it, once. They aren't listed as installed ([`families`](Self::families),
+    /// [`has_family`](Self::has_family)) until their faces load ([`load_remote`](Self::load_remote)).
+    pub fn set_remote(&mut self, families: impl IntoIterator<Item = String>) {
+        self.remote = families.into_iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).map(|f| (f.to_lowercase(), f)).collect();
+    }
+
+    /// Text asked for family `key` and it has no face: an index family is asked for, once. Only
+    /// text in the family asks ([`find`](Self::find)), not the fallbacks looked through for
+    /// characters a font lacks, which would fetch every Noto family the index has.
+    fn want_remote(&mut self, key: &str) {
+        if self.known(key) {
+            return;
+        }
+        if let Some(name) = self.remote.get(key)
+            && self.asked_remote.insert(key.to_string())
+        {
+            self.wanted_remote.push(name.clone());
+        }
+    }
+
+    /// The files of index family `family` came: their faces join the font list under the name the
+    /// index spells it with, whatever their own name tables say. The number of faces added; none
+    /// when they aren't fonts (the family stays asked for, so text doesn't ask again).
+    pub fn load_remote(&mut self, family: &str, files: Vec<Vec<u8>>) -> usize {
+        let key = family.trim().to_lowercase();
+        let display = self.remote.get(&key).cloned().unwrap_or_else(|| family.trim().to_string());
+        let mut added = 0;
+        for bytes in files {
+            let shared = Arc::new(bytes);
+            for i in 0..face_count_in(&shared) {
+                if let Some(face) = Face::from_bytes(FontBytes::Shared(shared.clone()), i, Some(&display), None) {
+                    self.add(face);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.remote.remove(&key);
+            self.asked_remote.remove(&key);
+        }
+        added
     }
 
     /// [`find`](Self::find), but a system family not loaded yet reads only its face nearest
@@ -1632,6 +1682,41 @@ pub fn load_font_bytes(bytes: Vec<u8>) -> Vec<String> {
     families
 }
 
+/// How many faces of font file or collection `bytes` are loaded (none: not a font).
+fn face_count_in(bytes: &[u8]) -> u32 {
+    match FileRef::new(bytes) {
+        // A collection's header may name any number of faces, each a few bytes pointing at the
+        // same tables, and every face keeps its own character map: at most
+        // [`MAX_COLLECTION_FACES`] of them are loaded.
+        Ok(FileRef::Collection(c)) => c.len().min(MAX_COLLECTION_FACES),
+        Ok(FileRef::Font(_)) => 1,
+        Err(_) => 0,
+    }
+}
+
+/// Offer the families of the font index the page serves (the browser's Google Fonts): text in one
+/// asks for it ([`take_wanted_remote`]); the font list doesn't show them until they load.
+pub fn set_remote_families(families: impl IntoIterator<Item = String>) {
+    db().write().unwrap_or_else(std::sync::PoisonError::into_inner).set_remote(families);
+    // Text that fell back before the index came is laid out again (and asks for its family).
+    crate::clear_layout_cache();
+}
+
+/// The index families text asked for since the last call, each once, as the index spells them
+/// ([`load_remote_family`] takes their files).
+pub fn take_wanted_remote() -> Vec<String> {
+    std::mem::take(&mut db().write().unwrap_or_else(std::sync::PoisonError::into_inner).wanted_remote)
+}
+
+/// Index family `family`'s files: whether any face of them loaded (it is then in the font list).
+pub fn load_remote_family(family: &str, files: Vec<Vec<u8>>) -> bool {
+    let added = db().write().unwrap_or_else(std::sync::PoisonError::into_inner).load_remote(family, files);
+    if added > 0 {
+        crate::clear_layout_cache();
+    }
+    added > 0
+}
+
 /// Offer the fonts installed on this computer that the browser named ([`LocalFont`]): they join
 /// the font list by name, and their bytes are asked for ([`take_wanted_local_fonts`]) when text
 /// uses them. The families that were unknown.
@@ -1711,6 +1796,10 @@ mod tests;
 #[cfg(test)]
 #[path = "fontdb_local_tests.rs"]
 mod local_tests;
+
+#[cfg(test)]
+#[path = "fontdb_remote_tests.rs"]
+mod remote_tests;
 
 #[cfg(test)]
 #[path = "fontdb_names_tests.rs"]

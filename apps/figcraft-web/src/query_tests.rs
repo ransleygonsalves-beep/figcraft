@@ -1,7 +1,20 @@
 //! `#join=` and `?control` in the page's URL, the server the page names for itself, and team mode
 //! with its branding.
 
-use crate::query::{brand_logo, brand_name, control, join_link, page_server, team};
+use crate::query::{brand_logo, brand_name, control, fonts_folder, join_link, page_server, team};
+
+#[test]
+fn the_font_folder_is_on_the_pages_own_server() {
+    assert_eq!(fonts_folder("fonts/").as_deref(), Some("fonts/"));
+    assert_eq!(fonts_folder(" fonts ").as_deref(), Some("fonts/"), "always ends in /");
+    assert_eq!(fonts_folder("/static/fonts/").as_deref(), Some("/static/fonts/"));
+    for other in ["", "  ", "https://cdn.example.com/fonts/", "//cdn.example.com/fonts/", "javascript:alert(1)", "../fonts/", "fonts/../../x/"] {
+        assert_eq!(fonts_folder(other), None, "{other}");
+    }
+    assert_eq!(fonts_folder("fonts/?v=1"), None);
+    assert_eq!(fonts_folder("my fonts/"), None);
+    assert_eq!(fonts_folder(&"f/".repeat(200)), None, "too long");
+}
 
 #[test]
 fn join_takes_the_rest_of_the_fragment() {

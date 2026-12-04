@@ -364,6 +364,12 @@ Or in a project's `.mcp.json`:
   downloading is allowed (`{allowed, downloads: [{family, state, error?}]}`). Fonts are indexed once
   per process: after installing one, `text.rescanFonts` picks it up (`{added: [families]}`), and
   `text.loadFont {path | data (base64)}` adds a font file without installing it (`{families}`).
+  In the browser, these commands work only when the page names a font folder
+  (`<meta name="figcraft-fonts">`, see [the server guide](server.md#google-fonts-from-your-server)):
+  `font.catalog` lists the Google Fonts families in it, `font.download` queues a family to load
+  from it (there is nothing to allow: `font.downloads` reports `allowed: true` once the folder's
+  index is in, and the call is refused without one), and families text uses load by themselves.
+  The app asks the user before a family over 20 MB; `font.download` doesn't.
   Text boxes keep the size they were measured at: both refit the open document's auto-sizing text
   in the new families (`refitted: [ids]`), and `text.refit {ids?}` does it for any text, e.g. a
   file saved while its fonts were missing.
