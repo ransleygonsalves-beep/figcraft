@@ -42,6 +42,20 @@ fn a_stopped_pages_unsaved_files_open_again_unsaved() {
 }
 
 #[test]
+fn a_page_that_starts_with_no_document_gets_only_the_kept_files_back() {
+    let mut u = Unsaved::default();
+    u.follow(&edited("Poster"));
+    // The page starts on Home ▸ Recents, with no new untitled document.
+    let mut next = Session::empty();
+    assert_eq!(restore(&mut next, stored(&u)), 1);
+    assert_eq!(next.docs.len(), 1, "the kept file, and no untitled one beside it");
+    assert_eq!(next.ds().unwrap().doc.name, "Poster");
+    let mut quiet = Session::empty();
+    assert_eq!(restore(&mut quiet, None), 0);
+    assert!(quiet.docs.is_empty(), "nothing kept: Home, with no document");
+}
+
+#[test]
 fn the_latest_edit_is_kept_and_a_saved_file_is_not() {
     let mut s = edited("First");
     let mut u = Unsaved::default();

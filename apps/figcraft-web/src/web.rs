@@ -71,11 +71,10 @@ pub fn start() {
                         log::info!("figcraft-web: wgpu backend {:?}", rs.adapter.get_info().backend);
                     }
                     let reduce_motion = web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten());
-                    // Host mode: the host sends the file to edit, so start with no document (the
-                    // home screen), as the desktop app does without a file; team mode starts on the
-                    // team's files (after the sign-in), not a new draft; otherwise the session
-                    // starts with one new document.
-                    let mut session = if app_bridge.is_some() || team.is_some() { Session::empty() } else { Session::new() };
+                    // No new untitled document: the page lands on Home ▸ Recents, as the desktop
+                    // app does (in host mode until the host sends the file to edit, in team mode
+                    // after the sign-in). Files a stopped page kept open again below.
+                    let mut session = Session::empty();
                     // The host names its own server: the default for sharing, codes and the team list.
                     if let Some(server) = page_meta("figcraft-server").as_deref().and_then(crate::query::page_server) {
                         session.prefs.publish_server = server;
