@@ -12,8 +12,9 @@ use super::{
 };
 
 /// One frame of the player in `rect`: the top bar, then the prototype (on its device) below.
-/// Returns what the bar asked for (restarting is done here).
-pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrome: Chrome) -> Option<BarAction> {
+/// Returns what the bar asked for (restarting is done here) and its Share button, which the
+/// caller opens the share popover on ([`crate::live::share_popover`]).
+pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrome: Chrome) -> (Option<BarAction>, Option<egui::Response>) {
     let ctx = ui.ctx().clone();
     p.clock = now;
     // Hide UI (the full-window presenter only): no bar, the prototype takes the whole window.
@@ -23,7 +24,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     let bg = crate::theme::doc_c32(ui.ctx(), p.doc.as_ref().map(|d| page_settings(d, p.current)).unwrap_or_default().background);
     let r = chrome.round;
     ui.painter().rect_filled(area, CornerRadius { nw: 0, ne: 0, sw: r, se: r }, bg);
-    let action = if hidden { None } else { top_bar(p, ui, bar, now, chrome) };
+    let (action, share) = if hidden { (None, None) } else { top_bar(p, ui, bar, now, chrome) };
     if action == Some(BarAction::Restart) {
         p.restart(p.start, now);
     }
@@ -32,10 +33,10 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
         // notice shows.
         p.pads.clear();
         if !chrome.pane {
-            return Some(BarAction::Close);
+            return (Some(BarAction::Close), share);
         }
         ui.painter().text(area.center(), Align2::CENTER_CENTER, tr("Select a frame to preview it"), regular(12.0), Color32::from_gray(170));
-        return action;
+        return (action, share);
     }
     // Scroll animation (Scroll to).
     if let Some(sa) = &p.scroll_anim {
@@ -79,7 +80,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     } else {
         p.pads.clear();
     }
-    let Some(l) = layout(p, area, chrome) else { return action };
+    let Some(l) = layout(p, area, chrome) else { return (action, share) };
     p.shown = Some((p.current, l.place, l.clip.intersect(area)));
     let painter = ui.painter_at(area);
     let body = l.device.zip(l.color);
@@ -107,7 +108,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     if let Some(due) = p.waiting.iter().map(|w| w.due - now).reduce(f64::min) {
         crate::repaint_in(&ctx, due.clamp(0.0, 60.0));
     }
-    action
+    (action, share)
 }
 
 /// Inspecting: the layer under the pointer becomes the inspected one; it is outlined.
@@ -127,7 +128,8 @@ fn inspect_hover(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Context
 
 /// The bar above the prototype: the flow picker and the frame's name on the left, the buttons on
 /// the right (text on the dark full-window bar, icons in the pane, which follows the theme).
-fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) -> Option<BarAction> {
+/// Returns what it asked for and the Share button.
+fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) -> (Option<BarAction>, Option<egui::Response>) {
     let t = Tokens::get(ui.ctx());
     let (fill, text, dim, hover) = (t.panel, t.text, t.text_secondary, t.hover);
     let r = chrome.round;
@@ -140,7 +142,7 @@ fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) 
         p.bar_thumb =
             p.source.as_ref().and_then(|d| crate::assets_panel::thumbnail(ui.ctx(), d, p.current, 38.0)).map(|tex| (p.current, source_key, tex));
     }
-    let doc = p.doc.as_ref()?;
+    let Some(doc) = p.doc.as_ref() else { return (None, None) };
     let name = doc.node(p.current).map(|n| n.name.clone()).unwrap_or_default();
     let flows = match doc.page_of(p.start).and_then(|pg| doc.node(pg)).map(|n| &n.kind) {
         Some(NodeKind::Page { flows, .. }) => flows.clone(),
@@ -148,17 +150,19 @@ fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) 
     };
     let settings = page_settings(doc, p.current);
     let device = settings.device();
-    let mut action = None;
+    let (mut action, mut share) = (None, None);
     // Right: the buttons, right to left (English labels key their ids; shown translated).
     let buttons: &[(BarAction, &str, Icon)] = if chrome.pane {
         &[
             (BarAction::Close, tr_noop("Close preview"), Icon::Close),
+            (BarAction::Share, tr_noop("Share"), Icon::Export),
             (BarAction::Present, tr_noop("Present"), Icon::Play),
             (BarAction::Restart, tr_noop("Restart"), Icon::Reset),
         ]
     } else {
         &[
             (BarAction::Close, tr_noop("Close"), Icon::Close),
+            (BarAction::Share, tr_noop("Share"), Icon::Export),
             (BarAction::Restart, tr_noop("Restart"), Icon::Reset),
             (BarAction::Options, tr_noop("Options"), Icon::Dots),
             (BarAction::Comments, tr_noop("Comments"), Icon::Comment),
@@ -187,6 +191,10 @@ fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) 
         if *act == BarAction::Inspect {
             resp = resp.tip(tr("Inspect the layer under the pointer: size, colours, typography"));
         }
+        // Named as the editor's Share button is (the pane's says its label, as its neighbours do).
+        if *act == BarAction::Share && !chrome.pane {
+            resp = resp.tip(tr("Share: live session, export"));
+        }
         if chrome.pane {
             icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(br), *icon, if on { t.accent_on } else { t.icon });
         } else {
@@ -195,6 +203,9 @@ fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) 
         if *act == BarAction::Options {
             let menu = crate::right::menu_popup(&resp).width(220.0).show(|ui| options_menu(p, ui, device, settings.responsive, now));
             action = action.or(menu.and_then(|m| m.inner));
+        } else if *act == BarAction::Share {
+            // Its popover needs the app: the callers open it on the button.
+            share = Some(resp);
         } else if resp.clicked() {
             action = Some(*act);
         }
@@ -249,7 +260,7 @@ fn top_bar(p: &mut Presenter, ui: &mut Ui, bar: Rect, now: f64, chrome: Chrome) 
         lx += 14.0;
     }
     left.text(pos2(lx, bar.center().y), Align2::LEFT_CENTER, name, regular(11.5), text);
-    action
+    (action, share)
 }
 
 /// The full-window presenter's options menu: how the prototype is sized (Z cycles them), whether
