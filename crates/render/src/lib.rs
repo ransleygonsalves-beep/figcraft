@@ -347,6 +347,29 @@ fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, tim
     }
 }
 
+/// Node `n`'s fills alone at full strength through `view` (where it lies on its page): what tints
+/// its glass in an export (see [`glass::tints`]).
+pub(crate) fn fills_alone(doc: &Document, n: &figcraft_doc::Node, view: &View) -> Option<Pixmap> {
+    let mut pix = Pixmap::new(view.width.clamp(1, 16_384), view.height.clamp(1, 16_384))?;
+    let bounds = draw::Bounds::default();
+    let ctx = draw::Ctx {
+        doc,
+        scale: view.scale,
+        outline_mode: false,
+        outline: Outline::default(),
+        outlined: &[],
+        skip: &[],
+        lod: false,
+        preview: false,
+        magnified_image_pixels: false,
+        under: None,
+        time: 0.0,
+        bounds: &bounds,
+    };
+    draw::draw_fills(&ctx, &mut pix, n, view.transform() * doc.world_transform(n.id));
+    Some(pix)
+}
+
 /// The page transform of layer `id`'s parent.
 fn parent_transform(doc: &Document, id: NodeId) -> Affine {
     doc.node(id).and_then(|n| n.parent).map(|p| doc.world_transform(p)).unwrap_or(Affine::IDENTITY)
@@ -356,7 +379,8 @@ fn parent_transform(doc: &Document, id: NodeId) -> Affine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alone {
     /// With its effects, opacity and blend, but its backdrop effects (background blur and glass
-    /// read what lies under it: see [`backdrop::effects_beneath`]).
+    /// read what lies under it: see [`backdrop::effects_beneath`]) and the fills that tint its
+    /// glass (they are in that image).
     WithEffects,
     /// Its content only: no effects, opacity or blend.
     Plain,
@@ -370,6 +394,10 @@ pub fn render_alone(doc: &Document, id: NodeId, view: &View, how: Alone) -> Opti
     n.is_mask = false;
     match how {
         Alone::WithEffects => {
+            // Fills that tint a glass go with it, in the backdrop effects' image.
+            if glass::tints(n) {
+                *n = glass::without_fills(n);
+            }
             n.effects.retain(|e| !matches!(e.kind, figcraft_doc::EffectKind::BackgroundBlur(_) | figcraft_doc::EffectKind::Glass(_)))
         }
         Alone::Plain => {
@@ -650,6 +678,8 @@ mod gif_tests;
 mod glass_bench_tests;
 #[cfg(test)]
 mod glass_cut_tests;
+#[cfg(test)]
+mod glass_tint_tests;
 #[cfg(test)]
 mod grain_tests;
 #[cfg(test)]

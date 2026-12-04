@@ -61,3 +61,16 @@ fn a_groups_background_blur_is_an_image_under_its_layers() {
     }
     assert!(!export(&d, f).contains("<image"));
 }
+
+/// A glass layer's fills tint the glass in its image instead of painting over it as vectors.
+#[test]
+fn a_glass_layers_fills_are_in_its_image() {
+    let (mut d, f) = scene(None, true);
+    let r = d.nodes().find(|n| n.name == "R").unwrap().id;
+    d.get_mut(r).unwrap().effects = vec![Effect::glass()];
+    let svg = export(&d, f);
+    assert!(svg.contains("<image") && !svg.contains(&format!("fill=\"{FILL}\"")), "{svg}");
+    d.get_mut(r).unwrap().effects[0].visible = false;
+    let svg = export(&d, f);
+    assert!(!svg.contains("<image") && svg.contains(&format!("fill=\"{FILL}\"")), "{svg}");
+}
