@@ -18,7 +18,7 @@ fn press(u: &mut Ui, key: Key, modifiers: Modifiers) {
     ]);
 }
 
-fn click(u: &mut Ui, p: Pos2) {
+pub(crate) fn click(u: &mut Ui, p: Pos2) {
     u.button(p, true);
     u.button(p, false);
     u.frame(vec![]);
@@ -30,7 +30,7 @@ fn layers(u: &Ui) -> usize {
 }
 
 /// The middle of the toolbar's mode button named `label`, found in the AccessKit tree.
-fn mode_button(u: &mut Ui, label: &str) -> Pos2 {
+pub(crate) fn mode_button(u: &mut Ui, label: &str) -> Pos2 {
     u.ctx.enable_accesskit();
     u.frame(vec![]);
     let out = u.frame_output(vec![]);
