@@ -651,7 +651,9 @@ impl Texture {
 }
 
 /// Glass: the backdrop seen through a pane whose curved edges bend it, split its colours and catch
-/// the light, optionally frosted.
+/// the light, optionally frosted. The layer's fills tint the glass rather than cover it: each
+/// paints over the bent backdrop at a quarter of its opacity, under the light (text keeps its
+/// letters' fills over the glass).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Glass {

@@ -140,13 +140,17 @@ pub fn pad(n: &Node, scale: f64) -> u32 {
 
 /// A node's backdrop effects (background blurs and glass, in list order) for its `w` × `h` layer,
 /// from `back`: its backdrop around the layer, `pad` pixels more each way. `shape` maps through
-/// `xf` (local → layer pixels) at `scale` device pixels per unit. `None` when nothing shows.
-pub fn effects(n: &Node, frame: EffectFrame<'_>) -> Option<Pixmap> {
+/// `xf` (local → layer pixels) at `scale` device pixels per unit. `fills`: the layer's fills at
+/// full strength in its pixels, when they tint its glass ([`glass::tints`]): the last glass takes
+/// them, or they show at [`glass::TINT`] by themselves if it can't be drawn. A glass that can't be
+/// drawn leaves the other effects be. `None` when nothing shows.
+pub fn effects(n: &Node, frame: EffectFrame<'_>, fills: Option<&Pixmap>) -> Option<Pixmap> {
     let EffectFrame { shape, back, pad, size: (w, h), xf, scale } = frame;
     let pad_i = i32::try_from(pad).ok()?;
     let mut out: Option<Pixmap> = None;
     let mut cov: Option<Pixmap> = None;
-    for e in n.effects.iter().filter(|e| e.visible) {
+    let tinted = n.effects.iter().rposition(|e| e.visible && matches!(e.kind, EffectKind::Glass(_)));
+    for (i, e) in n.effects.iter().enumerate().filter(|(_, e)| e.visible) {
         let layer = match &e.kind {
             EffectKind::BackgroundBlur(blur) if blur.max_radius() > 0.0 => {
                 let mut b = back.clone();
@@ -160,7 +164,16 @@ pub fn effects(n: &Node, frame: EffectFrame<'_>) -> Option<Pixmap> {
                 fx::mask_by(&mut l, cov.as_ref()?, false);
                 l
             }
-            EffectKind::Glass(g) => glass::glass(g, frame, glass::RoundedRect::of(n))?,
+            EffectKind::Glass(g) => {
+                let tint = fills.filter(|_| tinted == Some(i));
+                match glass::glass(g, frame, glass::RoundedRect::of(n), tint) {
+                    Some(l) => l,
+                    None => match tint {
+                        Some(f) => glass::tint_alone(f),
+                        None => continue,
+                    },
+                }
+            }
             _ => continue,
         };
         match out.as_mut() {
@@ -227,8 +240,9 @@ pub fn shape_bounds(doc: &Document, id: NodeId) -> Option<Rect> {
 
 /// Node `id`'s backdrop effects as `view`'s pixels (a view of its [`shape_bounds`]), drawn from a
 /// render of what lies under it when `roots` are drawn ([`render_beneath`]): how exports, which
-/// have no canvas to read, draw background blur and glass. Nothing lies outside `keep` (page
-/// coordinates), when given.
+/// have no canvas to read, draw background blur and glass. The fills that tint its glass are in
+/// it ([`glass::tints`]): the export leaves them out of the layer's own paths. Nothing lies outside
+/// `keep` (page coordinates), when given.
 pub fn effects_beneath(doc: &Document, roots: &[NodeId], id: NodeId, view: &View, keep: Option<Rect>) -> Option<Pixmap> {
     let n = doc.node(id)?;
     let shape = outline(doc, n)?;
@@ -241,6 +255,8 @@ pub fn effects_beneath(doc: &Document, roots: &[NodeId], id: NodeId, view: &View
         height: view.height.saturating_add(pad * 2),
     };
     let mut back = render_beneath(doc, roots, id, &around)?;
+    // The fills that tint the glass, which the export leaves out of the layer's own vectors.
+    let fills = if glass::tints(n) { crate::fills_alone(doc, n, view) } else { None };
     if let Some(k) = keep {
         let s = view.scale;
         let (ox, oy) = around.origin;
@@ -256,6 +272,7 @@ pub fn effects_beneath(doc: &Document, roots: &[NodeId], id: NodeId, view: &View
             xf: view.transform() * doc.world_transform(id),
             scale: view.scale,
         },
+        fills.as_ref(),
     )
 }
 
