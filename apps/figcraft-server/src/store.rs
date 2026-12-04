@@ -415,6 +415,10 @@ fn valid_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The names a new file starts with in the app (a new design, a new board): a listing still under
+/// one takes the design's own name when the file opens ([`Store::follow_document_name`]).
+const PLACEHOLDER_NAMES: [&str; 2] = ["Untitled", "Untitled board"];
+
 /// A name others may see: trimmed, no control characters, at most 256 characters.
 fn clean_name(s: &str) -> String {
     s.trim().chars().filter(|c| !c.is_control() && !is_bidi_control(*c)).take(256).collect()
