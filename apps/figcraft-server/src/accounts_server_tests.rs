@@ -727,3 +727,85 @@ fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
     want.sort();
     assert_eq!(got, want);
 }
+
+/// Recents: an account sees the files it opened itself, last opened first and at most as many as
+/// it asks for. An admin, who may open every file, sees only their own opens too; an agent's token
+/// records none; a file no longer shared with someone leaves their Recents for good. They are kept
+/// across a restart, and a `meta.json` from before Recents loads.
+#[test]
+fn recents_list_only_the_files_an_account_opened_itself() {
+    use figcraft_collab_net::hub::Backend;
+    let dir = TempDir::new("recents");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    let from = ip("192.0.2.10");
+    let invite =
+        |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
+    let make = |store: &mut crate::store::Store, admin: bool, email: &str| {
+        let (_, code) = store.accounts().create_invite(admin).unwrap();
+        let opened = Backend::open_account(store, from, invite(code, email)).unwrap();
+        let (token, _) = signed(opened.reply);
+        (opened.user, opened.session, token)
+    };
+    let (ada, ada_s, ada_t) = make(&mut store, true, "ada@example.com");
+    let (dee, dee_s, dee_t) = make(&mut store, false, "dee@example.com");
+    let snapshot = Replica::new(figcraft_doc::Document::new("Plan")).snapshot().unwrap();
+    let ada_user = store.accounts().user(ada).unwrap();
+    let zed = store.publish_account(&ada_user, "Zed", &snapshot).unwrap();
+    let plan = store.publish_account(&ada_user, "Plan", &snapshot).unwrap();
+    let moodboard = store.publish_account(&ada_user, "Moodboard", &snapshot).unwrap();
+    let untouched = store.publish_account(&ada_user, "Untouched", &snapshot).unwrap();
+    let ask = |store: &mut crate::store::Store, user: u64, session: &str, req: AccountReq| {
+        Backend::account(store, from, user, session, req, &|_: &str| None).reply
+    };
+    let recent = |store: &mut crate::store::Store, user: u64, session: &str, limit: u32| {
+        let AccountReply::Recent(files) = ask(store, user, session, AccountReq::Recent { limit }) else { panic!("no recents") };
+        files
+    };
+    let ids = |files: Vec<figcraft_collab::message::RecentFile>| files.into_iter().map(|f| f.file).collect::<Vec<_>>();
+    let admit = |store: &mut crate::store::Store, file: &str, token: &str| {
+        Backend::admit(store, file, &format!("{ACCOUNT_TOKEN}{token}")).unwrap();
+    };
+    let set = |file: &str, access: Option<Access>| AccountReq::SetMember { file: file.into(), email: "dee@example.com".into(), access };
+    for f in [&plan, &moodboard] {
+        assert_eq!(ask(&mut store, ada, &ada_s, set(f, Some(Access::Edit))), AccountReply::Done);
+    }
+    assert!(recent(&mut store, dee, &dee_s, 20).is_empty(), "nothing opened yet");
+    // Dee opens Plan, and Moodboard later; Ada opens Zed only.
+    admit(&mut store, &plan, &dee_t);
+    store.age(&plan, 100);
+    admit(&mut store, &moodboard, &dee_t);
+    admit(&mut store, &zed, &ada_t);
+    let got = recent(&mut store, dee, &dee_s, 20);
+    assert_eq!(ids(got.clone()), [moodboard.clone(), plan.clone()], "last opened first");
+    assert_eq!((got[0].name.as_str(), got[0].access, got[0].owner), ("Moodboard", Access::Edit, false));
+    assert!(got[0].opened > got[1].opened);
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 1)), std::slice::from_ref(&moodboard), "at most as many as asked");
+    let mine = recent(&mut store, ada, &ada_s, 20);
+    assert_eq!(ids(mine.clone()), std::slice::from_ref(&zed), "an admin sees only their own opens");
+    assert!(mine[0].owner);
+    // An agent acting for Ada opens Plan: that isn't one of Ada's opens. It reads her Recents with
+    // at most its token's access.
+    let (_, agent_t, _) = store.accounts().create_agent(ada, Access::View, "Claude").unwrap();
+    let agent_s = store.account_session(&agent_t).unwrap().id;
+    admit(&mut store, &plan, &agent_t);
+    let seen = recent(&mut store, ada, &agent_s, 20);
+    assert_eq!(ids(seen.clone()), std::slice::from_ref(&zed), "an agent's opens aren't recorded");
+    assert_eq!(seen[0].access, Access::View, "an agent sees at most its token's access");
+    // Plan stops being shared with Dee: it leaves her Recents, and sharing it again doesn't bring
+    // the old open back.
+    assert_eq!(ask(&mut store, ada, &ada_s, set(&plan, None)), AccountReply::Done);
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard));
+    assert_eq!(ask(&mut store, ada, &ada_s, set(&plan, Some(Access::View))), AccountReply::Done);
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard), "the open was forgotten");
+    // Kept across a restart; a file nobody opened has no `opened_by` and loads as before.
+    let meta = |f: &str| std::fs::read_to_string(dir.path().join(crate::store::FILES).join(f).join(crate::disk::META)).unwrap();
+    assert!(!meta(&untouched).contains("opened_by"), "{}", meta(&untouched));
+    Backend::stop(&mut store, Vec::new());
+    drop(store);
+    assert!(meta(&moodboard).contains("opened_by"), "written when the server stops");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    assert_eq!(ids(recent(&mut store, dee, &dee_s, 20)), std::slice::from_ref(&moodboard));
+    assert_eq!(ids(recent(&mut store, ada, &ada_s, 20)), std::slice::from_ref(&zed));
+    let ada_user = store.accounts().user(ada).unwrap();
+    assert!(store.account_files(&ada_user).iter().any(|f| f.file == untouched), "the old meta.json loads");
+}

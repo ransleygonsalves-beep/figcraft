@@ -558,7 +558,7 @@ fn submit(app: &mut FigApp, ctx: &egui::Context) {
 pub(crate) fn signed_in(app: &mut FigApp, _: &egui::Context, _: Value) {
     app.ui.sign_in.switch(Mode::SignIn);
     app.ui.sign_in.focus = None;
-    app.ui.account.files = None;
+    app.ui.account.forget_files();
     app.ui.home = true;
     app.ui.home_view.section = Section::Recents;
     app.ui.home_view.file_query.clear();

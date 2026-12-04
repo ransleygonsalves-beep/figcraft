@@ -59,7 +59,12 @@ const AGENT_CANT: &str = "an agent's token can't do that: sign in as yourself to
 /// with edit access, publishing and saving versions. Never sharing, members, deletes or admin.
 fn agent_may(req: &AccountReq, access: Access) -> bool {
     match req {
-        AccountReq::Me | AccountReq::Files | AccountReq::Versions { .. } | AccountReq::Version { .. } | AccountReq::SignOut => true,
+        AccountReq::Me
+        | AccountReq::Files
+        | AccountReq::Recent { .. }
+        | AccountReq::Versions { .. }
+        | AccountReq::Version { .. }
+        | AccountReq::SignOut => true,
         AccountReq::Publish { .. } | AccountReq::SaveVersion { .. } | AccountReq::Restored { .. } => access == Access::Edit,
         _ => false,
     }
@@ -79,6 +84,7 @@ fn account_changes(req: &AccountReq) -> bool {
         req,
         AccountReq::Me
             | AccountReq::Files
+            | AccountReq::Recent { .. }
             | AccountReq::Members { .. }
             | AccountReq::Invites
             | AccountReq::Users
@@ -131,6 +137,13 @@ impl Backend for Store {
                 Some(a) => (access.at_most(a.access), format!("{} for {}", a.label, s.user.name)),
                 None => (access, s.user.name.clone()),
             };
+            // The account's own opens make its Recents (an agent's don't).
+            if s.agent.is_none()
+                && let Some(e) = self.files.get_mut(file)
+            {
+                e.meta.opened_by.insert(s.user.id, now());
+                e.opened_by_dirty = true;
+            }
             return Ok(Admission { access, link: None, account: Some((s.user.id, name)), session: Some(s.id) });
         }
         if self.accounts_only() {
@@ -226,7 +239,8 @@ impl Backend for Store {
         self.write_usage(true);
         self.flush_all();
         // The open times not written yet (they are written at most hourly while files are used).
-        let unwritten: Vec<String> = self.files.iter().filter(|(_, e)| e.meta.opened > e.opened_written).map(|(id, _)| id.clone()).collect();
+        let unwritten: Vec<String> =
+            self.files.iter().filter(|(_, e)| e.meta.opened > e.opened_written || e.opened_by_dirty).map(|(id, _)| id.clone()).collect();
         for file in unwritten {
             self.write_opened(&file);
         }
@@ -501,6 +515,13 @@ impl Backend for Store {
                     files.iter_mut().for_each(|f| f.access = f.access.at_most(a.access));
                 }
                 AccountReply::Files(files).into()
+            }
+            AccountReq::Recent { limit } => {
+                let mut files = self.recent_files(&me, limit);
+                if let Some(a) = &agent {
+                    files.iter_mut().for_each(|f| f.access = f.access.at_most(a.access));
+                }
+                AccountReply::Recent(files).into()
             }
             AccountReq::Members { file } => self.members(&me, &file).map_or_else(failed, |m| AccountReply::Members(m).into()),
             AccountReq::SetMember { file, email, access } => match self.set_member(&me, &file, &email, access) {
