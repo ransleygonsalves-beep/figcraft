@@ -37,6 +37,9 @@ positioned by the layout (set layout, gap, padding, mainAlign, crossAlign, sizin
 Every menu item, panel action and shortcut is a command: find ids and params with list_commands (use a filter) \
 and run them with run_command, or several as one undo step with batch. Commands act on `ids` when given, else \
 on the selection; new layers become the selection. Colours are \"#RRGGBB\" or \"#RRGGBBAA\". \
+Files on the team's server (signed in with `figcraft-cli account login`): account.files lists them (id, name, access) \
+and account.open {file: id} joins one live under your account, no link or join code needed; account.status says \
+whether you're signed in. \
 Repeated UI (buttons, inputs, cards, list rows, tab bars, icons) is a component: build it once, make it one with \
 component.create (or create_node type component), then place every other copy with \
 instance.create {component, parent?, x?, y?} instead of duplicating layers, so every copy follows its main component. \

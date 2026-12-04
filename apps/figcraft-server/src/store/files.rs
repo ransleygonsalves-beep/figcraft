@@ -1,8 +1,8 @@
 use super::{
     Access, Action, AdminReply, BLOCKED, Change, Entry, FILES, FileInfo, FileRow, HostInfo, Instant, IpAddr, KEY_ONLY, LINKS, LOG, LOG_HEADER,
-    MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, Parked, REPORTS, Replica,
-    ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks, ip_key, new_link, now,
-    same_secret, token, write_json,
+    MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, PLACEHOLDER_NAMES, Parked,
+    REPORTS, Replica, ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks, ip_key,
+    new_link, now, same_secret, token, write_json,
 };
 
 impl Store {
@@ -197,13 +197,16 @@ impl Store {
     /// Keep the listing's name with the design's own: renaming the file in the app changes the
     /// design's name, which syncs to everyone; the listing (Home, the Share popover, the admin's
     /// files) takes it once it changes. A name the store first sees, on opening, is only noted, so
-    /// a listing renamed from the admin window stays until the design itself is renamed again.
+    /// a listing renamed from the admin window stays until the design itself is renamed again. A
+    /// listing still under the name a new file starts with ("Untitled") takes it on opening too,
+    /// so a design renamed while the store didn't follow names (an older server) gets its name.
     pub(super) fn follow_document_name(&mut self, file: &str, server: &Server) {
         let name = clean_name(&server.document().name);
         let path = self.dir(file).join(META);
         let Some(e) = self.files.get_mut(file) else { return };
         let seen = e.doc_name.replace(name.clone());
-        if name.is_empty() || seen.is_none_or(|s| s == name) || e.meta.name == name {
+        let placeholder = PLACEHOLDER_NAMES.contains(&e.meta.name.as_str());
+        if name.is_empty() || e.meta.name == name || seen.map_or(!placeholder, |s| s == name) {
             return;
         }
         let before = std::mem::replace(&mut e.meta.name, name);

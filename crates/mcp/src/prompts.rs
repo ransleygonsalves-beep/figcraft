@@ -209,7 +209,15 @@ mod tests {
             }
         }
         assert!(named > 10, "the check found the command ids ({named})");
-        for id in ["component.create", "instance.create", "component.addProperty", "instance.setProperties", "component.combineVariants"] {
+        for id in [
+            "component.create",
+            "instance.create",
+            "component.addProperty",
+            "instance.setProperties",
+            "component.combineVariants",
+            "account.files",
+            "account.open",
+        ] {
             assert!(crate::INSTRUCTIONS.contains(id), "the instructions name {id}");
         }
     }

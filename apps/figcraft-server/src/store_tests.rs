@@ -593,3 +593,42 @@ fn the_listing_follows_the_design_when_it_is_renamed() {
     let store = Store::open(dir.path(), cfg(dir.path())).unwrap();
     assert_eq!(listed(&store, &id), "Pitch v2", "kept on disk");
 }
+
+/// A design renamed while the store didn't follow names (an older server) opens with its own name
+/// under a listing still called "Untitled": the listing takes the design's name, and keeps it on
+/// disk. A listing named otherwise (by the admin) stays as it is.
+#[test]
+fn an_untitled_listing_takes_the_design_name_on_opening() {
+    let dir = TempDir::new("heal-name");
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let (stale, _, _) = publish(&mut store, "Untitled");
+    let (named, _, _) = publish(&mut store, "Untitled");
+    let (fresh, _, _) = publish(&mut store, "Untitled");
+    // Both designs are renamed "Test-Share" in the app and the rename is kept on disk.
+    let mut servers = Vec::new();
+    for id in [&stale, &named] {
+        let mut server = store.open(id).unwrap();
+        let mut a = join(&mut server, Access::Edit);
+        store.changed(id, &mut server);
+        rename_design(&mut server, &mut a, "Test-Share");
+        store.changed(id, &mut server);
+        servers.push(server);
+    }
+    store.flush();
+    drop((servers, store));
+    // After a restart (the store has seen no design names): one listing is still "Untitled", as
+    // an older server left it; the admin named the other.
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    store.rename(&stale, "Untitled").unwrap();
+    store.rename(&named, "Client pitch").unwrap();
+    for id in [&stale, &named, &fresh] {
+        drop(store.open(id).unwrap());
+    }
+    assert_eq!(listed(&store, &stale), "Test-Share");
+    assert_eq!(listed(&store, &named), "Client pitch", "an admin's name stays");
+    assert_eq!(listed(&store, &fresh), "Untitled", "a design still untitled");
+    store.flush();
+    drop(store);
+    let store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    assert_eq!(listed(&store, &stale), "Test-Share", "kept on disk");
+}
