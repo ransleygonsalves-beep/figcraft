@@ -33,6 +33,8 @@ const GAP: f32 = 8.0;
 const DIVIDER: f32 = 1.0;
 /// The mode switcher's marks: smaller than the tools' (13–14 pt).
 const MODE_GLYPH: f32 = 14.0;
+/// The mode switcher's segments, one cell each: Draw · Design · Prototype · Motion · Inspect.
+const MODES: usize = 5;
 
 /// `GLYPH`'s box centred in `r`.
 fn glyph_rect(r: Rect) -> Rect {
@@ -148,12 +150,12 @@ fn main_width(groups: &[Group], board: bool) -> f32 {
     let tools: f32 = groups.iter().map(|g| TOOL_CELL + if g.has_flyout() { FLYOUT_GAP + FLYOUT_W } else { 0.0 }).sum();
     // The end, and the gaps that aren't a group's own: after Actions and after the divider (and
     // between a board's two buttons, which the end counts as one item).
-    let (end, gaps) = if board { (2.0 * TOOL_CELL, 3.0) } else { (4.0 * TOOL_CELL, 2.0) };
+    let (end, gaps) = if board { (2.0 * TOOL_CELL, 3.0) } else { (MODES as f32 * TOOL_CELL, 2.0) };
     PAD * 2.0 + tools + (groups.len() as f32 + gaps) * GAP + TOOL_CELL + DIVIDER + end
 }
 
 /// The main toolbar pill: the tool groups with their flyouts, Actions, then the
-/// Draw · Design · Prototype · Inspect mode switcher (on a board, its two buttons).
+/// Draw · Design · Prototype · Motion · Inspect mode switcher (on a board, its two buttons).
 fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, board: bool) {
     let groups = if board { BOARD_GROUPS } else { GROUPS };
     let width = main_width(groups, board);
@@ -275,21 +277,39 @@ fn actions_button(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) ->
     x + TOOL_CELL + GAP
 }
 
-/// The mode switcher from `x`: Draw · Design · Prototype · Inspect (code).
-fn mode_switcher(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) {
-    let modes = [(Icon::Pencil, tr("Draw")), (Icon::Frame, tr("Design")), (Icon::Prototype, tr("Prototype")), (Icon::Code, tr("Inspect"))];
-    let active = match app.ui.right_tab {
+/// The timeline is open on the active file (`motion.toggle`).
+fn motion_open(app: &FigApp) -> bool {
+    app.session.ds().is_ok_and(|d| d.motion.is_some())
+}
+
+/// The switcher's lit mode. Motion is Design with the timeline open (its keyframes are set from
+/// the Design panel); Prototype or Inspect over an open timeline light their own segment.
+fn active_mode(app: &FigApp) -> usize {
+    match app.ui.right_tab {
         crate::RightTab::Design if app.session.tool.tool == ToolId::Pencil => 0,
+        crate::RightTab::Design if motion_open(app) => 3,
         crate::RightTab::Design => 1,
         crate::RightTab::Prototype => 2,
-        crate::RightTab::Inspect => 3,
-    };
-    let seg = Rect::from_min_size(pos2(x, cy - TOOL_CELL / 2.0), vec2(4.0 * TOOL_CELL, TOOL_CELL));
+        crate::RightTab::Inspect => 4,
+    }
+}
+
+/// The mode switcher from `x`: Draw · Design · Prototype · Motion (the timeline) · Inspect (code).
+fn mode_switcher(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) {
+    let modes: [(Icon, &'static str, &'static str); MODES] = [
+        (Icon::Pencil, tr("Draw"), tr("Draw")),
+        (Icon::Frame, tr("Design"), tr("Design")),
+        (Icon::Prototype, tr("Prototype"), tr("Prototype")),
+        (Icon::Timer, tr("Motion"), crate::shortcuts::tip(tr("Motion"), "motion.toggle")),
+        (Icon::Code, tr("Inspect"), tr("Inspect")),
+    ];
+    let active = active_mode(app);
+    let seg = Rect::from_min_size(pos2(x, cy - TOOL_CELL / 2.0), vec2(MODES as f32 * TOOL_CELL, TOOL_CELL));
     ui.painter().rect_filled(seg, CornerRadius::same(5), t.field);
-    for (i, (icon, tip)) in modes.iter().enumerate() {
+    for (i, (icon, name, tip)) in modes.iter().enumerate() {
         let r = Rect::from_min_size(pos2(seg.min.x + i as f32 * TOOL_CELL, seg.min.y), vec2(TOOL_CELL, TOOL_CELL));
         let resp = ui.interact(r, ui.scope_id().with(("mode", i)), Sense::click()).on_hover_text(*tip);
-        a11y::toggle(&resp, tip, i == active);
+        a11y::toggle(&resp, name, i == active);
         if i == active {
             // The current mode lifts with a plain inset, no outline.
             ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(3), t.panel);
@@ -303,19 +323,31 @@ fn mode_switcher(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) {
             if i == active { t.accent_text } else { t.icon_secondary },
         );
         if resp.clicked() {
-            pick_mode(app, i);
+            pick_mode(app, i, active);
         }
     }
 }
 
-/// Mode `i` of the switcher chosen.
-fn pick_mode(app: &mut FigApp, i: usize) {
+/// Mode `i` of the switcher chosen while `active` was lit. Only Motion opens or closes the
+/// timeline: the other modes leave it as it is.
+fn pick_mode(app: &mut FigApp, i: usize, active: usize) {
     match i {
         0 => {
             app.ui.right_tab = crate::RightTab::Design;
             app.run("tool.set", json!({"tool": "pencil"}));
         }
-        1 => {
+        1 | 3 => {
+            if i == 3 && active == 3 {
+                // Motion again closes the timeline, as its close button does.
+                app.ui.timeline = crate::timeline::TimelineUi::default();
+                app.run("motion.toggle", json!({}));
+                return;
+            }
+            // Opening it needs a frame (the selection's top-level one): with none it refuses with
+            // a toast and the mode stays as it was.
+            if i == 3 && !motion_open(app) && app.run("motion.toggle", json!({})).is_none() {
+                return;
+            }
             app.ui.right_tab = crate::RightTab::Design;
             if app.session.tool.tool == ToolId::Pencil {
                 app.run("tool.set", json!({"tool": "move"}));
@@ -677,7 +709,7 @@ mod tests {
             }
             x += TOOL_CELL + GAP; // Actions
             x += DIVIDER + GAP; // the divider
-            let end = if board { 2.0 * TOOL_CELL + GAP } else { 4.0 * TOOL_CELL };
+            let end = if board { 2.0 * TOOL_CELL + GAP } else { MODES as f32 * TOOL_CELL };
             assert!((x + end - (pill.max.x - PAD)).abs() < 0.01, "board {board}: {} vs {}", x + end, pill.max.x - PAD);
         }
     }
