@@ -51,7 +51,7 @@ pub enum Journal {
 }
 
 /// A session server for one file.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Server {
     /// This session's identity (random): clients resume only into the session they were in.
     session: u64,
@@ -92,6 +92,18 @@ pub struct Server {
     /// resuming client other bytes under a key it holds): every resuming client catches up with
     /// the snapshot, not the log.
     resync: bool,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("session", &self.session)
+            .field("seq", &self.seq)
+            .field("token", &"<redacted>")
+            .field("limits", &self.limits)
+            .field("peers", &self.peers)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The most client ids a session remembers for reconnecting (the oldest disconnected ones go
