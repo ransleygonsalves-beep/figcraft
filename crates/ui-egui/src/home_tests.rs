@@ -100,7 +100,7 @@ fn drafts_are_your_unshared_files_and_team_the_shared_ones() {
     u.app.session.prefs.publish_server.clear();
     u.app.ui.home_view.section = Section::Drafts;
     let s = settle(&mut u);
-    assert!(has_text(&s, "Choose your team's server in Preferences, under Server for online sharing, then sign in here."));
+    assert!(has_text(&s, "Choose your team's server in Settings, under Server, then sign in here."));
     let server = "wss://team.example/";
     crate::accounts::test_signed_in(
         &mut u.app,
@@ -817,4 +817,22 @@ fn home_screen_preferences_shortcut_and_sidebar_access() {
     let s = shapes(&mut u);
     click(&mut u, text_center(&s, "Preferences"));
     assert!(!u.app.ui.preferences, "Clicking Preferences in sidebar again should close it");
+}
+
+/// Settings holds the account's tools (the Team page keeps one account line and its files), and
+/// only an admin gets the Admin tab.
+#[test]
+fn settings_holds_the_account_tools_and_admin_only_for_admins() {
+    let mut u = first_run();
+    crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", vec![]);
+    u.app.ui.home_view.section = Section::Team;
+    let s = settle(&mut u);
+    assert!(has_text(&s, "Ada on team.example"));
+    assert!(!has_text(&s, "Join with a code") && !has_text(&s, "Change password") && !has_text(&s, "Sign out"));
+    u.app.ui.home_view.section = Section::Settings;
+    let s = settle(&mut u);
+    assert!(has_text(&s, "Change password") && has_text(&s, "Sign out") && has_text(&s, "Tokens for agents"));
+    assert!(!has_text(&s, "Admin"), "a member has no Admin tab");
+    u.app.session.prefs.accounts[0].admin = true;
+    assert!(has_text(&settle(&mut u), "Admin"));
 }

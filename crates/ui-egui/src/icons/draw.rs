@@ -1078,6 +1078,18 @@ fn draw(p: &P, icon: Icon) {
             p.poly(&[(5.5, 8.5), (5.5, 2.5), (10.5, 2.5), (10.5, 8.5)], false);
             p.poly(&[(6.6, 5.6), (7.7, 6.7), (9.4, 4.6)], false);
         }
+        Settings => {
+            // Eight teeth: each tooth's outer corners at radius 6.5, the roots between at 4.8.
+            let mut g = Vec::new();
+            for i in 0..8 {
+                let a = i as f32 * FRAC_PI_4;
+                for (da, r) in [(-0.38, 4.8), (-0.2, 6.5), (0.2, 6.5), (0.38, 4.8)] {
+                    g.push((8.0 + r * (a + da).cos(), 8.0 + r * (a + da).sin()));
+                }
+            }
+            p.poly(&g, true);
+            p.circle(8.0, 8.0, 2.0);
+        }
         Measure => {
             p.line(2.5, 4.0, 2.5, 12.0);
             p.line(13.5, 4.0, 13.5, 12.0);

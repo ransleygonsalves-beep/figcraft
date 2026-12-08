@@ -376,6 +376,7 @@ pub use dialogs::vectorize_progress;
 pub use home::accounts;
 pub use home::home_recents;
 pub use home::online;
+pub use home::settings;
 pub use home::sign_in;
 pub use panels::assets_panel;
 pub use panels::component_panel;

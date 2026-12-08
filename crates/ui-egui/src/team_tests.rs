@@ -400,7 +400,7 @@ fn the_team_section_in_team_mode_has_no_hint_about_sharing_from_this_computer() 
     u.app.ui.home_view.section = crate::home::Section::Team;
     u.frame(vec![]);
     let s = texts_now(&mut u);
-    assert!(has_text(&s, "Your team's server"), "the section shows");
+    assert!(has_text(&s, "Team files"), "the section shows");
     assert!(!has_text(&s, "Nothing online yet. Use Share on a file to put it online and it is listed here."));
 }
 

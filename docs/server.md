@@ -78,7 +78,7 @@ and the date the server deletes the file unless someone opens it.
 above on a server open to the public: it publishes the open file to the server in **Preferences ▸
 Server for online sharing** (the FigCraft server unless you put yours there; Reset goes back; empty
 turns online sharing off), then shows a **join code** such as `K7M-2QX-9TD` in place of the links.
-Someone else types it under **Share ▸ Join with a code** (or under Home ▸ Team, or
+Someone else types it under **Share ▸ Join with a code** (or under Home ▸ Settings ▸ Server, or
 `collab.join {code}`) with the same server in their Preferences, and is in the file. The popover
 switches between the code that lets people edit and the one that only lets them view.
 
@@ -380,7 +380,7 @@ password.
 - **The first admin.** On the server's machine, `figcraft-server invite --admin` prints a one-time
   code. In the app: Home ▸ Team ▸ **I have an invite**, with the server's address, the code, a
   name, an email and a password (at least 8 characters). That account is an admin.
-- **Inviting people.** An admin opens Home ▸ Team ▸ **Admin** ▸ Invites and makes an invite
+- **Inviting people.** An admin opens Home ▸ Settings ▸ **Admin** ▸ Invites and makes an invite
   (an admin one, or not): a code that works once, for 7 days, shown once. The server sends no
   email: pass the code and the server's address on yourself. Unused invites can be withdrawn.
 - **Admins** see every file, make or unmake other admins and disable accounts (disabled accounts
@@ -415,7 +415,7 @@ password.
 - **Agents (Claude over MCP).** An agent signs in with a token for agents, never your password:
   `figcraft-cli account login --server wss://figcraft.example.com/` asks for your email and
   password once in the terminal and keeps such a token for `figcraft-cli mcp` (see
-  [docs/mcp.md](mcp.md#signing-in-to-your-teams-server)); **Tokens for agents** in Home ▸ Team
+  [docs/mcp.md](mcp.md#signing-in-to-your-teams-server)); **Tokens for agents** in Home ▸ Settings
   makes one to copy. A token opens your files with at most the access you chose (edit, comment or
   view), may publish and save versions with edit access, can't share, change who opens a file,
   delete or administer, and ends 30 days after it was made (sessions otherwise end after 90 days
@@ -516,12 +516,14 @@ Build the folder with `figcraft-font-mirror` (about 2.4 GB for the pinned catalo
 
 ### The admin panel
 
-Home ▸ Team ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
+Home ▸ Settings ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
 someone an admin, disable them (they are disconnected at once) or reset their password.
 **Invites**: make an invite and copy its code; see the open ones and withdraw them. **Files**:
 every file on the server, to open, share, rename or delete (with its history). **Activity**: the
 latest events of the audit log, newest first, with who and from where. Everyone can change their
-own password from Home ▸ Team ▸ **Change password**; their other sign-ins end.
+own password from Home ▸ Settings ▸ Account; their other sign-ins end. Settings sits at the
+bottom of the Home sidebar, above Preferences; its Server tab holds your team's server address and
+**Join with a code**.
 
 ### The audit log
 

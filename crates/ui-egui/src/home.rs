@@ -2,7 +2,8 @@
 //! started tips, the open files, then every file you opened, on this computer or on your team's
 //! server, as cards or a table: [`crate::home_recents`]), Drafts (your files on the team's server
 //! shared with no one) and Team (the files shared among the team, and what you published from
-//! this computer: [`crate::online`]).
+//! this computer: [`crate::online`]). Settings, at the bottom of the sidebar, holds your account,
+//! the admin's tools and your team's server ([`crate::settings`]).
 
 use egui::{Align2, Color32, CornerRadius, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
@@ -16,6 +17,7 @@ use crate::widgets;
 pub mod accounts;
 pub mod home_recents;
 pub mod online;
+pub mod settings;
 pub mod sign_in;
 
 /// The section the home screen shows.
@@ -25,6 +27,8 @@ pub enum Section {
     Recents,
     Drafts,
     Team,
+    /// Kept at the bottom of the sidebar, above Preferences.
+    Settings,
 }
 
 impl Section {
@@ -41,13 +45,14 @@ impl Section {
             Section::Recents => "recents",
             Section::Drafts => "drafts",
             Section::Team => "team",
+            Section::Settings => "settings",
         }
     }
 
     /// `online`, Team's id before it was renamed, still names it.
     pub fn parse(id: &str) -> Option<Section> {
         let id = if id == "online" { "team" } else { id };
-        Section::ALL.into_iter().map(|(section, ..)| section).find(|section| section.id() == id)
+        Section::ALL.into_iter().map(|(section, ..)| section).chain([Section::Settings]).find(|section| section.id() == id)
     }
 }
 
@@ -59,6 +64,7 @@ pub struct Home {
     pub file_query: String,
     /// The recent files: what is known about each, and the selection.
     pub recents: crate::home_recents::Recents,
+    pub settings: settings::SettingsUi,
 }
 
 const SIDEBAR: f32 = 240.0;
@@ -144,10 +150,15 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, t.border));
         sidebar(app, ui, &t, left);
         crate::accounts::windows(app, ui.ctx(), &t);
-        if app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == Section::Team {
-            // The Team page lays itself out in the area (and scrolls on its own).
+        let paged = matches!(app.ui.home_view.section, Section::Team | Section::Settings);
+        if app.ui.home_view.file_query.trim().is_empty() && paged {
+            // The Team and Settings pages lay themselves out in the area (and scroll on their own).
             let area = Rect::from_min_max(pos2(left.max.x + 40.0, rect.min.y + 24.0), rect.max - vec2(40.0, 24.0));
-            crate::online::section(app, ui, area, &t);
+            if app.ui.home_view.section == Section::Team {
+                crate::online::section(app, ui, area, &t);
+            } else {
+                settings::page(app, ui, area, &t);
+            }
             opened_join(app);
             return;
         }
@@ -192,7 +203,7 @@ fn dropped(app: &mut FigApp, ctx: &egui::Context) {
 }
 
 /// Draw the Home sidebar: app icon and wordmark, file search (Escape clears it), section
-/// tabs (choosing one clears the file query) and Preferences at the bottom.
+/// tabs (choosing one clears the file query), and Settings and Preferences at the bottom.
 fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     let mut y = left.min.y + 20.0;
     crate::theme::paint_app_icon(ui, Rect::from_min_size(pos2(left.min.x + 12.0, y - 4.0), vec2(32.0, 32.0)));
@@ -208,25 +219,14 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     });
     y += widgets::FIELD_H + 12.0;
     for (section, icon, label) in Section::ALL {
-        let r = Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, 32.0));
-        let resp = ui.interact(r, ui.scope_id().with(("home_section", label)), Sense::click());
-        let current = app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == section;
-        a11y::tab(&resp, tr(label), current);
-        if current || resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(5), if current { t.selected_row } else { t.hover });
-        }
-        focus_ring(ui, t, r, &resp, 5);
-        icons::paint(ui.painter(), Rect::from_min_size(pos2(r.min.x + 10.0, r.center().y - 8.0), vec2(16.0, 16.0)), icon, t.icon);
-        ui.painter().text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), regular(12.0), t.text);
-        if resp.clicked() {
-            app.ui.home_view.section = section;
-            app.ui.home_view.file_query.clear();
-        }
+        section_tab(app, ui, t, Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, 32.0)), (section, icon, label));
         y += 34.0;
     }
-    let pref_y = (left.max.y - 44.0).max(y + 12.0);
-    if pref_y > y + 12.0 {
-        ui.painter().line_segment([pos2(left.min.x + 12.0, pref_y - 6.0), pos2(left.max.x - 12.0, pref_y - 6.0)], Stroke::new(1.0, t.border));
+    let pref_y = (left.max.y - 44.0).max(y + 46.0);
+    let settings = Rect::from_min_size(pos2(left.min.x + 8.0, pref_y - 34.0), vec2(SIDEBAR - 16.0, 32.0));
+    section_tab(app, ui, t, settings, (Section::Settings, Icon::Settings, tr_noop("Settings")));
+    if pref_y - 34.0 > y + 12.0 {
+        ui.painter().line_segment([pos2(left.min.x + 12.0, pref_y - 40.0), pos2(left.max.x - 12.0, pref_y - 40.0)], Stroke::new(1.0, t.border));
     }
     let r = Rect::from_min_size(pos2(left.min.x + 8.0, pref_y), vec2(SIDEBAR - 16.0, 32.0));
     let mut resp = ui.interact(r, ui.scope_id().with("home_preferences"), Sense::click());
@@ -243,6 +243,23 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     resp = resp.on_hover_text(format!("{} ({})", tr("Preferences"), key_label));
     if resp.clicked() {
         app.ui.preferences = !app.ui.preferences;
+    }
+}
+
+/// A sidebar tab in `r` for `section`: chosen, it shows (and the file query clears).
+fn section_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, r: Rect, (section, icon, label): (Section, Icon, &str)) {
+    let resp = ui.interact(r, ui.scope_id().with(("home_section", label)), Sense::click());
+    let current = app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == section;
+    a11y::tab(&resp, tr(label), current);
+    if current || resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(5), if current { t.selected_row } else { t.hover });
+    }
+    focus_ring(ui, t, r, &resp, 5);
+    icons::paint(ui.painter(), Rect::from_min_size(pos2(r.min.x + 10.0, r.center().y - 8.0), vec2(16.0, 16.0)), icon, t.icon);
+    ui.painter().text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), regular(12.0), t.text);
+    if resp.clicked() {
+        app.ui.home_view.section = section;
+        app.ui.home_view.file_query.clear();
     }
 }
 

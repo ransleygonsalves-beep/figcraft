@@ -121,15 +121,6 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
                     crate::home_recents::show(app, ui, t, tr("Team files"), shared, empty);
                 });
             }
-            // Joining a file someone shared with a code (a team's server with accounts takes none).
-            if crate::team::server(app).is_none() {
-                ui.add_space(16.0);
-                ui.label(egui::RichText::new(tr("Join with a code")).font(semibold(12.0)).color(t.text_secondary));
-                ui.scope(|ui| {
-                    ui.set_max_width(540.0);
-                    crate::live::join_row(app, ui, 260.0);
-                });
-            }
             if let Some(session) = app.ui.live.home_join {
                 crate::live::join_status(app, ui, t, session);
             }

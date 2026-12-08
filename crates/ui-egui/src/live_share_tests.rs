@@ -521,10 +521,11 @@ fn the_join_field_takes_a_code_or_a_link_and_enter_joins() {
 }
 
 #[test]
-fn the_home_screens_team_section_joins_with_a_code_and_opens_the_file() {
+fn home_settings_server_joins_with_a_code_and_opens_the_file() {
     let (mut h, script) = harness();
     h.app.ui.home = true;
-    h.app.ui.home_view.section = crate::home::Section::Team;
+    h.app.ui.home_view.section = crate::home::Section::Settings;
+    h.app.ui.home_view.settings.tab = crate::settings::Tab::Server;
     let shapes = h.frames(2);
     assert!(has_text(&shapes, "Join with a code") && has_text(&shapes, "Code or invite link") && has_text(&shapes, "Join"));
     click(&mut h, &shapes, "Code or invite link");

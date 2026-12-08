@@ -153,7 +153,7 @@ first (an agent's own opens aren't recorded, so it shows the ones you opened in 
 
 `figcraft-cli account status` checks it; `figcraft-cli account logout` ends it on the server and
 deletes it. `FIGCRAFT_TOKEN` and `FIGCRAFT_SERVER` take the kept token's place when set, for a
-token made in the app (Home ▸ Team ▸ **Tokens for agents**):
+token made in the app (Home ▸ Settings ▸ **Tokens for agents**):
 
 ```sh
 claude mcp add figcraft -e FIGCRAFT_SERVER=wss://figcraft.example.com/ -e FIGCRAFT_TOKEN=… -- figcraft-cli mcp

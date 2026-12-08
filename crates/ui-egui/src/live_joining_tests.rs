@@ -30,9 +30,10 @@ fn joining_shown(h: &mut Harness) -> bool {
 fn joining_shows_until_the_file_is_ready() {
     let (mut h, _) = Harness::new();
     let id = join(&mut h);
-    // One join at a time: the home screen's field (on Team) waits.
+    // One join at a time: the home screen's field (Settings ▸ Server) waits.
     h.app.ui.home = true;
-    h.app.ui.home_view.section = crate::home::Section::Team;
+    h.app.ui.home_view.section = crate::home::Section::Settings;
+    h.app.ui.home_view.settings.tab = crate::settings::Tab::Server;
     h.app.ui.live.code = LINK.into();
     let shapes = h.frames(2);
     h.click(text_center(&shapes, "Join"));

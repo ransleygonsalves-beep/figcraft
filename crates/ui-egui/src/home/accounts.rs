@@ -77,17 +77,17 @@ pub struct AccountUi {
     pub files: Option<Vec<Value>>,
     pub form: Option<Form>,
     pub share: Option<ShareDialog>,
-    /// The admin's People window: the accounts (`None` while asked).
-    pub people: Option<Option<Vec<Value>>>,
+    /// Settings ▸ Admin ▸ People: the accounts (`None` while asked).
+    pub people: Option<Vec<Value>>,
     /// The last invite made: its code, and whether it makes an admin.
     pub invite: Option<(String, bool)>,
     /// The next invite makes an admin.
     pub invite_admin: bool,
     /// The last password reset code made: whose (name) and the code.
     pub reset: Option<(String, String)>,
-    /// The Tokens for agents window.
-    pub agents: Option<AgentsUi>,
-    /// The admin window's tab (People, Invites, Files, Activity).
+    /// Settings ▸ Tokens for agents.
+    pub agents: AgentsUi,
+    /// Settings ▸ Admin's tab (People, Invites, Files, Activity).
     pub admin_tab: usize,
     /// The People tab's search.
     pub search: String,
@@ -99,8 +99,8 @@ pub struct AccountUi {
     pub renaming: Option<(String, String)>,
     /// A file waiting for its deletion to be confirmed.
     pub deleting: Option<String>,
-    /// The Change password window.
-    pub password: Option<PasswordForm>,
+    /// Settings ▸ Account ▸ Password, as typed.
+    pub password: PasswordForm,
     /// The frame the files were last listed in, and by which section (Drafts or Team): they are
     /// asked for again after a gap or when the other section shows them.
     drawn: Option<u64>,
@@ -116,7 +116,7 @@ pub struct AccountUi {
     recent_drawn: Option<u64>,
 }
 
-/// What the Change password window holds while it is open.
+/// The password fields of Settings ▸ Account.
 #[derive(Clone, Debug, Default)]
 pub struct PasswordForm {
     pub old: String,
@@ -124,7 +124,7 @@ pub struct PasswordForm {
     pub again: String,
 }
 
-/// The Tokens for agents window: your tokens (`None` while asked), the next one's label and
+/// Settings ▸ Tokens for agents: your tokens (`None` while asked), the next one's label and
 /// access, and the token just made (shown once).
 #[derive(Clone, Debug, Default)]
 pub struct AgentsUi {
@@ -142,6 +142,11 @@ fn server(app: &FigApp) -> String {
 /// Signed in to `server`: (name, email, admin).
 fn signed_in(app: &FigApp, server: &str) -> Option<(String, String, bool)> {
     app.session.prefs.accounts.iter().find(|a| same_server(&a.server, server)).map(|a| (a.name.clone(), a.email.clone(), a.admin))
+}
+
+/// The account you are signed in with on your team's server: (name, email, admin).
+pub fn me(app: &FigApp) -> Option<(String, String, bool)> {
+    signed_in(app, &server(app))
 }
 
 fn refresh(app: &mut FigApp, ctx: &egui::Context) {
@@ -291,7 +296,11 @@ pub fn open_share(app: &mut FigApp, ctx: &egui::Context, file: &str, name: &str)
 pub fn sign_in_prompt(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     let server = server(app);
     if server.is_empty() {
-        widgets::label(ui, tr("Choose your team's server in Preferences, under Server for online sharing, then sign in here."), t.text_secondary);
+        widgets::label(ui, tr("Choose your team's server in Settings, under Server, then sign in here."), t.text_secondary);
+        ui.add_space(8.0);
+        if widgets::button(ui, tr("Open Settings"), false, true).clicked() {
+            open_settings(app, crate::settings::Tab::Server);
+        }
         return;
     }
     widgets::label(ui, &trf("Sign in to {server} to see your drafts and your team's files.", &[("server", &server_host(&server))]), t.text_secondary);
@@ -306,68 +315,112 @@ pub fn sign_in_prompt(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     });
 }
 
-/// The account windows (sign in, Share, Admin, Tokens for agents, Change password), whichever
-/// section of Home opened them.
+/// The account windows (sign in, Share), whichever section of Home opened them.
 pub fn windows(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
     form(app, ctx, t);
     share_dialog(app, ctx, t);
-    people(app, ctx, t);
-    agents(app, ctx, t);
-    password(app, ctx, t);
 }
 
-/// The account part of Home ▸ Team: who you are signed in as and what you may do (the files are
-/// listed by the section).
-pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
-    let server = server(app);
-    ui.label(RichText::new(tr("Your team's server")).font(semibold(14.0)).color(t.text));
-    if server.is_empty() {
-        widgets::label(ui, tr("Choose your team's server in Preferences, under Server for online sharing, then sign in here."), t.text_secondary);
-        return;
-    }
-    match signed_in(app, &server) {
-        None => {
-            widgets::label(ui, &trf("Sign in to {server} to see the files shared with you.", &[("server", &server_host(&server))]), t.text_secondary);
-            ui.horizontal(|ui| {
-                if widgets::button(ui, tr("Sign in"), true, true).clicked() {
-                    app.ui.account.form = Some(Form { server: server.clone(), ..Form::default() });
-                }
-                if widgets::button(ui, tr("I have an invite"), false, true).clicked() {
-                    app.ui.account.form = Some(Form { invite: true, server: server.clone(), ..Form::default() });
-                }
-                if widgets::button(ui, tr("I have a reset code"), false, true).clicked() {
-                    app.ui.account.form = Some(Form { reset: true, server: server.clone(), ..Form::default() });
-                }
-            });
+/// A tab of Home ▸ Settings shows (first, or again after something else did): ask the server
+/// for what it lists.
+pub fn settings_shown(app: &mut FigApp, ctx: &egui::Context, tab: crate::settings::Tab) {
+    use crate::settings::Tab;
+    let a = &mut app.ui.account;
+    (a.invite, a.reset, a.renaming, a.deleting) = (None, None, None, None);
+    match tab {
+        Tab::Admin => admin_act(app, ctx, AdminAct::Tab(app.ui.account.admin_tab.min(ADMIN_TABS - 1))),
+        Tab::Agents => {
+            app.ui.account.agents.made = None;
+            if app.ui.account.agents.access.is_empty() {
+                app.ui.account.agents.access = "edit".into();
+            }
+            ask_agents(app, ctx);
         }
-        Some((name, email, admin)) => signed_in_ui(app, ui, t, &server, (&name, &email, admin)),
+        Tab::Account | Tab::Server => {}
     }
 }
 
-fn signed_in_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, (name, email, admin): (&str, &str, bool)) {
-    let ctx = ui.ctx().clone();
-    let shown = trf("Signed in to {server} as {name} ({email})", &[("server", &server_host(server)), ("name", &name), ("email", &email)]);
-    widgets::label(ui, &shown, t.text_secondary);
+/// The buttons that sign in to `server`, or make an account or a new password with a code.
+fn sign_in_buttons(app: &mut FigApp, ui: &mut Ui, server: &str) {
     ui.horizontal(|ui| {
-        if widgets::button(ui, tr("Refresh"), false, true).clicked() {
-            refresh(app, &ctx);
+        if widgets::button(ui, tr("Sign in"), true, true).clicked() {
+            app.ui.account.form = Some(Form { server: server.to_string(), ..Form::default() });
         }
-        if admin && widgets::button(ui, tr("Admin"), false, true).clicked() {
-            app.ui.account.people = Some(None);
-            app.ui.account.admin_tab = 0;
-            ask_people(app, &ctx);
+        if widgets::button(ui, tr("I have an invite"), false, true).clicked() {
+            app.ui.account.form = Some(Form { invite: true, server: server.to_string(), ..Form::default() });
         }
-        if widgets::button(ui, tr("Change password"), false, true).clicked() {
-            app.ui.account.password = Some(PasswordForm::default());
-        }
-        if widgets::button(ui, tr("Tokens for agents"), false, true).clicked() {
-            app.ui.account.agents = Some(AgentsUi { access: "edit".into(), ..AgentsUi::default() });
-            ask_agents(app, &ctx);
-        }
-        if widgets::button(ui, tr("Sign out"), false, true).clicked() {
-            app.run_background(&ctx, "account.signOut", json!({"server": server}), Box::new(|app, _, _| app.ui.account.forget_files()));
+        if widgets::button(ui, tr("I have a reset code"), false, true).clicked() {
+            app.ui.account.form = Some(Form { reset: true, server: server.to_string(), ..Form::default() });
         }
     });
+}
+
+/// The account line of Home ▸ Team: who you are signed in as, with Refresh and Settings; or
+/// how to sign in.
+pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let server = server(app);
+    if server.is_empty() {
+        widgets::label(ui, tr("Choose your team's server in Settings, under Server, then sign in here."), t.text_secondary);
+        if widgets::button(ui, tr("Open Settings"), false, true).clicked() {
+            open_settings(app, crate::settings::Tab::Server);
+        }
+        return;
+    }
+    let Some((name, ..)) = signed_in(app, &server) else {
+        widgets::label(ui, &trf("Sign in to {server} to see the files shared with you.", &[("server", &server_host(&server))]), t.text_secondary);
+        sign_in_buttons(app, ui, &server);
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    ui.horizontal(|ui| {
+        let shown = trf("{name} on {server}", &[("name", &name), ("server", &server_host(&server))]);
+        ui.label(RichText::new(shown).font(regular(12.0)).color(t.text_secondary));
+        if widgets::icon_button(ui, crate::icons::Icon::Reset, tr("Refresh")) {
+            refresh(app, &ctx);
+        }
+        if widgets::icon_button(ui, crate::icons::Icon::Settings, tr("Account and server settings")) {
+            open_settings(app, crate::settings::Tab::Account);
+        }
+    });
+}
+
+/// Show Home ▸ Settings at `tab`.
+fn open_settings(app: &mut FigApp, tab: crate::settings::Tab) {
+    app.ui.home_view.section = crate::home::Section::Settings;
+    app.ui.home_view.settings.tab = tab;
+    app.ui.home_view.file_query.clear();
+}
+
+/// Settings ▸ Account: who you are, your password and signing out; or signing in.
+pub fn account_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let server = server(app);
+    if server.is_empty() {
+        widgets::label(ui, tr("Choose your team's server under Server first, then sign in here."), t.text_secondary);
+        return;
+    }
+    let Some((name, email, admin)) = signed_in(app, &server) else {
+        crate::settings::heading(ui, t, tr("Sign in"));
+        widgets::label(
+            ui,
+            &trf("Sign in to {server} to see your drafts and your team's files.", &[("server", &server_host(&server))]),
+            t.text_secondary,
+        );
+        sign_in_buttons(app, ui, &server);
+        return;
+    };
+    ui.label(RichText::new(&name).font(semibold(16.0)).color(t.text));
+    note(ui, t, &email);
+    let role = if admin { tr("Admin") } else { tr("Member") };
+    note(ui, t, &format!("{role} · {}", server_host(&server)));
+    ui.add_space(20.0);
+    password_form(app, ui, t);
+    ui.add_space(20.0);
+    crate::settings::heading(ui, t, tr("Sign out"));
+    note(ui, t, &trf("Signs you out of {server} on this computer.", &[("server", &server_host(&server))]));
+    if widgets::button(ui, tr("Sign out"), false, true).clicked() {
+        let ctx = ui.ctx().clone();
+        app.run_background(&ctx, "account.signOut", json!({"server": server}), Box::new(|app, _, _| app.ui.account.forget_files()));
+    }
 }
 
 /// What a level of access is called.
@@ -399,11 +452,7 @@ fn ask_agents(app: &mut FigApp, ctx: &egui::Context) {
         ctx,
         "account.agentTokens",
         params,
-        Box::new(|app, _, v| {
-            if let Some(a) = app.ui.account.agents.as_mut() {
-                a.list = Some(v["tokens"].as_array().cloned().unwrap_or_default());
-            }
-        }),
+        Box::new(|app, _, v| app.ui.account.agents.list = Some(v["tokens"].as_array().cloned().unwrap_or_default())),
     );
 }
 
@@ -414,71 +463,78 @@ fn days_left(expires: i64) -> i64 {
     (expires.saturating_sub(now)).max(0) / 86_400
 }
 
-/// The Tokens for agents window: what a token lets an agent do, yours with End, and making one.
-fn agents(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
-    let Some(mut a) = app.ui.account.agents.take() else { return };
-    let mut open = true;
-    let (mut end, mut make) = (None, false);
-    crate::dialogs::window(tr("Tokens for agents"), ctx).open(&mut open).show(ctx, |ui| {
-        ui.set_width(FIELD_W + 160.0);
-        widgets::label(
-            ui,
-            tr("A token lets an AI agent, such as Claude, work in your files for you: it opens them with at most the access you choose, shows as acting for you, can't share, manage people or delete, and ends after 30 days."),
-            t.text_secondary,
-        );
-        ui.add_space(6.0);
-        match &a.list {
-            None => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
-            Some(list) if list.is_empty() => widgets::label(ui, tr("You have no tokens for agents."), t.text_secondary),
-            Some(list) => {
-                for tok in list {
-                    let (id, label) = (tok["id"].as_str().unwrap_or_default(), tok["label"].as_str().unwrap_or_default());
-                    let ends = trf("{access} · ends in {days} days", &[
+/// Settings ▸ Tokens for agents: what a token lets an agent do, yours with End, and making one.
+pub fn agents_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let ctx = ui.ctx().clone();
+    let ctx = &ctx;
+    let mut a = std::mem::take(&mut app.ui.account.agents);
+    let mut end = None;
+    widgets::label(
+        ui,
+        tr(
+            "A token lets an AI agent, such as Claude, work in your files for you: it opens them with at most the access you choose, shows as acting for you, can't share, manage people or delete, and ends after 30 days.",
+        ),
+        t.text_secondary,
+    );
+    ui.add_space(6.0);
+    match &a.list {
+        None => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
+        Some(list) if list.is_empty() => widgets::label(ui, tr("You have no tokens for agents."), t.text_secondary),
+        Some(list) => {
+            for tok in list {
+                let (id, label) = (tok["id"].as_str().unwrap_or_default(), tok["label"].as_str().unwrap_or_default());
+                let ends = trf(
+                    "{access} · ends in {days} days",
+                    &[
                         ("access", &level(tok["access"].as_str().unwrap_or_default())),
                         ("days", &days_left(tok["expires"].as_i64().unwrap_or(0)).to_string()),
-                    ]);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).color(t.text));
-                        ui.label(RichText::new(ends).font(regular(11.0)).color(t.text_secondary));
-                        if widgets::button(ui, &trf("End {name}", &[("name", &label)]), false, true).clicked() {
-                            end = Some(id.to_string());
-                        }
-                    });
-                }
+                    ],
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label).color(t.text));
+                    ui.label(RichText::new(ends).font(regular(11.0)).color(t.text_secondary));
+                    if widgets::button(ui, &trf("End {name}", &[("name", &label)]), false, true).clicked() {
+                        end = Some(id.to_string());
+                    }
+                });
             }
         }
-        ui.add_space(8.0);
-        widgets::separator(ui);
-        ui.add_space(6.0);
-        widgets::label(ui, tr("Make a token"), t.text);
-        ui.horizontal(|ui| {
-            if let Some(v) = widgets::text_field_named(ui, Id::unique("agent_label"), &a.label, FIELD_W - 60.0, tr("Name (Claude)")) {
-                a.label = v;
-            }
-            let options: Vec<String> = LEVELS.iter().map(|l| level(l)).collect();
-            if let Some(picked) = widgets::combo_field(ui, Id::unique("agent_access"), &level(&a.access), 130.0, &options)
-                && let Some(i) = options.iter().position(|o| *o == picked)
-            {
-                a.access = LEVELS[i].to_string();
-            }
-        });
-        make = widgets::button(ui, tr("Make a token"), true, true).clicked();
-        if let Some(token) = &a.made {
-            ui.add_space(6.0);
-            widgets::label(ui, tr("Copy it now: it isn't shown again. Give it to your agent as FIGCRAFT_TOKEN, with this server as FIGCRAFT_SERVER."), t.text_secondary);
-            ui.horizontal(|ui| {
-                if widgets::button(ui, tr("Copy token"), true, true).clicked() {
-                    ui.ctx().copy_text(token.clone());
-                }
-            });
+    }
+    ui.add_space(20.0);
+    crate::settings::heading(ui, t, tr("Make a token"));
+    ui.horizontal(|ui| {
+        if let Some(v) = widgets::text_field_named(ui, Id::unique("agent_label"), &a.label, FIELD_W - 60.0, tr("Name (Claude)")) {
+            a.label = v;
         }
+        let options: Vec<String> = LEVELS.iter().map(|l| level(l)).collect();
+        if let Some(picked) = widgets::combo_field(ui, Id::unique("agent_access"), &level(&a.access), 130.0, &options)
+            && let Some(i) = options.iter().position(|o| *o == picked)
+        {
+            a.access = LEVELS[i].to_string();
+        }
+    });
+    let make = widgets::button(ui, tr("Make a token"), true, true).clicked();
+    if let Some(token) = &a.made {
         ui.add_space(6.0);
         widgets::label(
             ui,
-            tr("On the computer the agent runs on, figcraft-cli account login makes one and keeps it for figcraft-cli mcp, without showing it."),
+            tr("Copy it now: it isn't shown again. Give it to your agent as FIGCRAFT_TOKEN, with this server as FIGCRAFT_SERVER."),
             t.text_secondary,
         );
-    });
+        ui.horizontal(|ui| {
+            if widgets::button(ui, tr("Copy token"), true, true).clicked() {
+                ui.ctx().copy_text(token.clone());
+            }
+        });
+    }
+    ui.add_space(6.0);
+    widgets::label(
+        ui,
+        tr("On the computer the agent runs on, figcraft-cli account login makes one and keeps it for figcraft-cli mcp, without showing it."),
+        t.text_secondary,
+    );
+    // Put back before the requests: their answers land in it.
+    app.ui.account.agents = a.clone();
     if let Some(id) = end {
         app.run_background(ctx, "account.revokeAgentToken", json!({"server": server(app), "id": id}), Box::new(|app, ctx, _| ask_agents(app, ctx)));
     }
@@ -490,21 +546,16 @@ fn agents(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
             "account.agentToken",
             params,
             Box::new(|app, ctx, v| {
-                if let Some(a) = app.ui.account.agents.as_mut() {
-                    a.made = v["token"].as_str().map(str::to_string);
-                }
+                app.ui.account.agents.made = v["token"].as_str().map(str::to_string);
                 ask_agents(app, ctx);
             }),
         );
-    }
-    if open {
-        app.ui.account.agents = Some(a);
     }
 }
 
 fn ask_people(app: &mut FigApp, ctx: &egui::Context) {
     let params = json!({"server": server(app)});
-    app.run_background(ctx, "account.users", params, Box::new(|app, _, v| app.ui.account.people = Some(v["users"].as_array().cloned())));
+    app.run_background(ctx, "account.users", params, Box::new(|app, _, v| app.ui.account.people = v["users"].as_array().cloned()));
 }
 
 /// The sign-in (or make an account) window.
@@ -667,34 +718,26 @@ fn share_dialog(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
 /// The admin panel's tabs.
 const ADMIN_TABS: usize = 4;
 
-/// The admin's window: People (find someone; make them an admin, disable them, reset their
+/// Settings ▸ Admin: People (find someone; make them an admin, disable them, reset their
 /// password), Invites (make one; the open ones, to withdraw), Files (every file on the server:
 /// open, share, rename, delete) and Activity (the server's audit log).
-fn people(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
-    let Some(list) = app.ui.account.people.clone() else { return };
-    let mut open = true;
+pub fn admin_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let list = app.ui.account.people.clone();
     let mut act: Option<AdminAct> = None;
     let me = signed_in(app, &server(app)).map(|(_, email, _)| email).unwrap_or_default();
     let tabs = [tr("People"), tr("Invites"), tr("Files"), tr("Activity")];
-    crate::dialogs::window(tr("Admin"), ctx).open(&mut open).show(ctx, |ui| {
-        ui.set_width(FIELD_W + 240.0);
-        if let Some(i) = widgets::segmented_text(ui, &tabs, app.ui.account.admin_tab.min(ADMIN_TABS - 1)) {
-            act = Some(AdminAct::Tab(i));
-        }
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, true]).show(ui, |ui| match app.ui.account.admin_tab {
-            0 => people_tab(app, ui, t, list.as_deref(), &me, &mut act),
-            1 => invites_tab(app, ui, t, &mut act),
-            2 => files_tab(app, ui, t, &mut act),
-            _ => activity_tab(app, ui, t, &mut act),
-        });
-    });
-    if let Some(a) = act {
-        admin_act(app, ctx, a);
+    if let Some(i) = widgets::segmented_text(ui, &tabs, app.ui.account.admin_tab.min(ADMIN_TABS - 1)) {
+        act = Some(AdminAct::Tab(i));
     }
-    if !open {
-        let a = &mut app.ui.account;
-        (a.people, a.invite, a.reset, a.renaming, a.deleting) = (None, None, None, None, None);
+    ui.add_space(12.0);
+    match app.ui.account.admin_tab {
+        0 => people_tab(app, ui, t, list.as_deref(), &me, &mut act),
+        1 => invites_tab(app, ui, t, &mut act),
+        2 => files_tab(app, ui, t, &mut act),
+        _ => activity_tab(app, ui, t, &mut act),
+    }
+    if let Some(a) = act {
+        admin_act(app, &ui.ctx().clone(), a);
     }
 }
 
@@ -856,7 +899,7 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
                 ui.ctx().copy_text(code.clone());
             }
         });
-        widgets::label(ui, tr("In FigCraft they open Home, choose Online, then I have a reset code."), t.text_secondary);
+        widgets::label(ui, tr("In FigCraft they open Home, choose Team, then I have a reset code."), t.text_secondary);
     }
 }
 
@@ -882,7 +925,7 @@ fn invites_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<Admin
         let host = server_host(&address);
         widgets::label(
             ui,
-            &trf("In FigCraft they open Home, choose Online, then I have an invite, and enter the server {server}.", &[("server", &host)]),
+            &trf("In FigCraft they open Home, choose Team, then I have an invite, and enter the server {server}.", &[("server", &host)]),
             t.text_secondary,
         );
     }
@@ -1001,42 +1044,37 @@ fn activity_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<Admi
 }
 
 /// Changing your own password: the current one, then the new one twice. Your other sign-ins end.
-fn password(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
-    let Some(mut f) = app.ui.account.password.take() else { return };
-    let mut open = true;
-    let mut submit = false;
-    crate::dialogs::window(tr("Change your password"), ctx).open(&mut open).show(ctx, |ui| {
-        ui.set_width(FIELD_W + 20.0);
-        for (label, value) in
-            [(tr("Current password"), &mut f.old), (tr("New password (at least 8 characters)"), &mut f.new), (tr("New password again"), &mut f.again)]
-        {
-            widgets::label(ui, label, t.text_secondary);
-            if let Some(v) = widgets::secret_field_named(ui, Id::unique(("change_password", label)), value, FIELD_W, label) {
-                *value = v;
-            }
+fn password_form(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let mut f = std::mem::take(&mut app.ui.account.password);
+    crate::settings::heading(ui, t, tr("Change your password"));
+    for (label, value) in
+        [(tr("Current password"), &mut f.old), (tr("New password (at least 8 characters)"), &mut f.new), (tr("New password again"), &mut f.again)]
+    {
+        widgets::label(ui, label, t.text_secondary);
+        if let Some(v) = widgets::secret_field_named(ui, Id::unique(("change_password", label)), value, FIELD_W, label) {
+            *value = v;
         }
-        let matches = f.new == f.again;
-        if !f.again.is_empty() && !matches {
-            note(ui, t, tr("The new passwords don't match."));
-        }
-        ui.add_space(8.0);
-        submit = widgets::button(ui, tr("Change password"), true, !f.old.is_empty() && f.new.chars().count() >= 8 && matches).clicked();
-        note(ui, t, tr("Your other sign-ins on this server end, including tokens for agents."));
-    });
+    }
+    let matches = f.new == f.again;
+    if !f.again.is_empty() && !matches {
+        note(ui, t, tr("The new passwords don't match."));
+    }
+    ui.add_space(4.0);
+    let submit = widgets::button(ui, tr("Change password"), true, !f.old.is_empty() && f.new.chars().count() >= 8 && matches).clicked();
+    note(ui, t, tr("Your other sign-ins on this server end, including tokens for agents."));
     if submit {
         let params = json!({"server": server(app), "old": f.old, "new": f.new});
+        let ctx = ui.ctx().clone();
         app.run_background(
-            ctx,
+            &ctx,
             "account.changePassword",
             params,
             Box::new(|app, _, _| {
-                app.ui.account.password = None;
+                app.ui.account.password = PasswordForm::default();
                 app.toast(tr("Password changed"));
             }),
         );
         f.old.clear();
     }
-    if open {
-        app.ui.account.password = Some(f);
-    }
+    app.ui.account.password = f;
 }
