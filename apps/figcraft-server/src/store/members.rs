@@ -1,6 +1,7 @@
 //! Who may open a file with an account: its owner (the account that published it), the members
-//! added to it (each with edit, comment or view), and every admin. Kept in the file's
-//! `meta.json`; the accounts themselves are in [`crate::accounts`].
+//! added to it (each with edit, comment or view), the members of the team it is in (edit), and
+//! every admin; each capped by their seat (a viewer at most comments). Kept in the file's
+//! `meta.json`; the accounts and teams themselves are in [`crate::accounts`].
 //!
 //! As in Figma, anyone who may edit a file may share it: add people, change their access or
 //! remove them (never the owner). Anyone who may open it sees who else may. Sharing with an email
@@ -8,7 +9,7 @@
 //! file once it is made ([`Store::grant_shares`]).
 
 use figcraft_collab::Change;
-use figcraft_collab::message::{AccountFile, AccountUser, Member, RecentFile};
+use figcraft_collab::message::{AccountFile, AccountUser, Member, RecentFile, Seat};
 
 use super::{Access, META, Store, write_json};
 
@@ -36,10 +37,65 @@ impl Store {
         if user.disabled {
             return None;
         }
+        let seat = self.accounts.seat(user.id)?;
         if user.admin || e.meta.account_owner == Some(user.id) {
-            return Some(Access::Edit);
+            return Some(seat.cap());
         }
-        e.meta.members.get(&user.id).copied()
+        let in_team = e.meta.team.as_deref().is_some_and(|t| self.accounts.team_has(t, user.id) == Some(true));
+        let shared = e.meta.members.get(&user.id).copied();
+        let access = if in_team { Some(Access::Edit) } else { shared };
+        access.map(|a| a.at_most(seat.cap()))
+    }
+
+    /// Account `user`'s seat (a viewer's when the account is gone).
+    pub fn seat_of(&self, user: &AccountUser) -> Seat {
+        self.accounts.seat(user.id).unwrap_or_default()
+    }
+
+    /// The files of team `team`, as `user` (a member or an admin) asks.
+    pub fn team_files(&self, user: &AccountUser, team: &str) -> Result<Vec<AccountFile>, String> {
+        match self.accounts.team_has(team, user.id) {
+            None => return Err("there is no such team (it may have been deleted)".into()),
+            Some(false) if !user.admin => return Err("you aren't in this team".into()),
+            _ => {}
+        }
+        let mut files = self.account_files(user);
+        files.retain(|f| self.files.get(&f.file).is_some_and(|e| e.meta.team.as_deref() == Some(team)));
+        Ok(files)
+    }
+
+    /// Move `file` into team `team`, or (`None`) back to its owner's drafts, as `user` asks: its
+    /// owner or an admin, an editor, into a team they are in unless an admin.
+    pub fn move_file(&mut self, user: &AccountUser, file: &str, team: Option<&str>) -> Result<(), String> {
+        self.manages(user, file)?;
+        if self.seat_of(user) == Seat::View {
+            return Err("a viewer can't move files: ask an admin for an editor's seat".into());
+        }
+        if let Some(t) = team {
+            match self.accounts.team_has(t, user.id) {
+                None => return Err("there is no such team (it may have been deleted)".into()),
+                Some(false) if !user.admin => return Err("you can only move files into a team you are in".into()),
+                _ => {}
+            }
+        }
+        self.set_team(file, team.map(str::to_string))
+    }
+
+    /// Note that `file` is in `team` (or none) in its `meta.json`.
+    pub(crate) fn set_team(&mut self, file: &str, team: Option<String>) -> Result<(), String> {
+        let path = self.dir(file).join(META);
+        let entry = self.entry(file)?;
+        let before = std::mem::replace(&mut entry.meta.team, team);
+        if let Err(e) = write_json(&path, &entry.meta) {
+            entry.meta.team = before;
+            return Err(format!("couldn't move the file: {e}"));
+        }
+        Ok(())
+    }
+
+    /// The files in team `team` (to move back to drafts when it is deleted).
+    pub(crate) fn files_in_team(&self, team: &str) -> Vec<String> {
+        self.files.iter().filter(|(_, e)| e.meta.team.as_deref() == Some(team)).map(|(id, _)| id.clone()).collect()
     }
 
     /// Whether `user` manages `file` (its owner, or an admin).
@@ -182,6 +238,9 @@ impl Store {
 
     /// Keep a new file, owned by account `user`: its id.
     pub fn publish_account(&mut self, user: &AccountUser, name: &str, snapshot: &[Change]) -> Result<String, String> {
+        if self.seat_of(user) == Seat::View {
+            return Err("a viewer can't put new files on the server: ask an admin for an editor's seat".into());
+        }
         let (info, ..) = self.publish(name, snapshot)?;
         let path = self.dir(&info.id).join(META);
         let entry = self.entry(&info.id)?;

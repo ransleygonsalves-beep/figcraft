@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use figcraft_collab::Replica;
-use figcraft_collab::message::{ACCOUNT_TOKEN, Access, AccountAuth, AccountReply, AccountReq, Admin, AdminReply};
+use figcraft_collab::message::{ACCOUNT_TOKEN, Access, AccountAuth, AccountReply, AccountReq, Admin, AdminReply, Seat};
 use figcraft_collab_net::{Endpoint, Invite, NetLimits, manage};
 
 use crate::test_util::{TempDir, config, ip, join, key, live, pump};
@@ -51,7 +51,7 @@ fn files_open_to_the_accounts_they_are_shared_with() {
     let (opened, replies) = ask(
         &endpoint,
         invite(&code, "admin@example.com", "Ada"),
-        vec![AccountReq::Publish { name: "Brand".into(), snapshot }, AccountReq::CreateInvite { admin: false }],
+        vec![AccountReq::Publish { name: "Brand".into(), snapshot }, AccountReq::CreateSeatInvite { seat: Seat::Edit }],
     )
     .unwrap();
     let (admin_token, _) = signed(opened);
@@ -139,7 +139,13 @@ fn the_apps_account_commands_sign_in_share_and_open() {
     let url = format!("ws://{}/", server.addr());
     let endpoint = Endpoint::plain(server.addr().to_string());
     let invite = |admin: bool| {
-        let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin }], &NetLimits::default(), Duration::from_secs(5));
+        let made = manage::request(
+            &endpoint,
+            &key(dir.path()),
+            vec![Admin::CreateSeatInvite { seat: if admin { Seat::Admin } else { Seat::Edit } }],
+            &NetLimits::default(),
+            Duration::from_secs(5),
+        );
         let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
         code
     };
@@ -204,7 +210,13 @@ fn the_servers_version_history_says_who_edited_and_restores_for_everyone() {
     let url = format!("ws://{}/", server.addr());
     let endpoint = Endpoint::plain(server.addr().to_string());
     let invite = |admin: bool| {
-        let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin }], &NetLimits::default(), Duration::from_secs(5));
+        let made = manage::request(
+            &endpoint,
+            &key(dir.path()),
+            vec![Admin::CreateSeatInvite { seat: if admin { Seat::Admin } else { Seat::Edit } }],
+            &NetLimits::default(),
+            Duration::from_secs(5),
+        );
         let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
         code
     };
@@ -281,7 +293,7 @@ fn an_account_join_keeps_the_accounts_name() {
     ada.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
     let file = ada.execute("account.publish", &json!({"server": url, "name": "Brand"})).unwrap()["file"].as_str().unwrap().to_string();
     pump(&mut [&mut ada], "Ada in her file", |s| live(s[0]));
-    let code = ada.execute("account.invite", &json!({"server": url})).unwrap()["code"].as_str().unwrap().to_string();
+    let code = ada.execute("account.invite", &json!({"server": url, "seat": "edit"})).unwrap()["code"].as_str().unwrap().to_string();
     let mut dee = crate::test_util::session("Dee");
     dee.execute("account.join", &json!({"server": url, "code": code, "email": "dee@example.com", "name": "Dee", "password": "another password"}))
         .unwrap();
@@ -318,7 +330,13 @@ fn agent_tokens_resets_and_the_audit_log_with_accounts_only() {
     let url = format!("ws://{}/", server.addr());
     let endpoint = Endpoint::plain(server.addr().to_string());
     let invite = |admin: bool| {
-        let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin }], &NetLimits::default(), Duration::from_secs(5));
+        let made = manage::request(
+            &endpoint,
+            &key(dir.path()),
+            vec![Admin::CreateSeatInvite { seat: if admin { Seat::Admin } else { Seat::Edit } }],
+            &NetLimits::default(),
+            Duration::from_secs(5),
+        );
         let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
         code
     };
@@ -424,7 +442,7 @@ fn wrong_passwords_lock_the_account_not_the_shared_address() {
     let made = manage::request(&endpoint, &key(dir.path()), vec![Admin::CreateInvite { admin: true }], &NetLimits::default(), Duration::from_secs(5));
     let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
     let auth = AccountAuth::Invite { code, email: "admin@example.com".into(), name: "Ada".into(), password: "a long password".into() };
-    let (opened, replies) = ask(&endpoint, auth, vec![AccountReq::CreateInvite { admin: false }]).unwrap();
+    let (opened, replies) = ask(&endpoint, auth, vec![AccountReq::CreateSeatInvite { seat: Seat::Edit }]).unwrap();
     signed(opened);
     let AccountReply::Invite { code: dee_code, .. } = replies[0].clone() else { panic!("{:?}", replies[0]) };
     let auth = AccountAuth::Invite { code: dee_code, email: "dee@example.com".into(), name: "Dee".into(), password: "dee's password".into() };
@@ -465,7 +483,7 @@ fn raised_access_reaches_an_open_session_without_rejoining() {
     ada.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
     let file = ada.execute("account.publish", &json!({"server": url, "name": "Brand"})).unwrap()["file"].as_str().unwrap().to_string();
     pump(&mut [&mut ada], "Ada in her file", |s| live(s[0]));
-    let code = ada.execute("account.invite", &json!({"server": url})).unwrap()["code"].as_str().unwrap().to_string();
+    let code = ada.execute("account.invite", &json!({"server": url, "seat": "edit"})).unwrap()["code"].as_str().unwrap().to_string();
     let mut dee = crate::test_util::session("Dee");
     dee.execute("account.join", &json!({"server": url, "code": code, "email": "dee@example.com", "name": "Dee", "password": "another password"}))
         .unwrap();
@@ -672,7 +690,7 @@ fn editors_share_and_an_admin_sharing_with_a_new_email_invites_it() {
     let invite =
         |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
     let make = |store: &mut crate::store::Store, admin: bool, email: &str| {
-        let (_, code) = store.accounts().create_invite(admin).unwrap();
+        let (_, code) = store.accounts().create_seat_invite(if admin { Seat::Admin } else { Seat::Edit }).unwrap();
         let opened = Backend::open_account(store, from, invite(code, email)).unwrap();
         (opened.user, opened.session)
     };
@@ -749,7 +767,7 @@ fn recents_list_only_the_files_an_account_opened_itself() {
     let invite =
         |code: String, email: &str| AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
     let make = |store: &mut crate::store::Store, admin: bool, email: &str| {
-        let (_, code) = store.accounts().create_invite(admin).unwrap();
+        let (_, code) = store.accounts().create_seat_invite(if admin { Seat::Admin } else { Seat::Edit }).unwrap();
         let opened = Backend::open_account(store, from, invite(code, email)).unwrap();
         let (token, _) = signed(opened.reply);
         (opened.user, opened.session, token)
@@ -816,4 +834,103 @@ fn recents_list_only_the_files_an_account_opened_itself() {
     assert_eq!(ids(recent(&mut store, ada, &ada_s, 20)), std::slice::from_ref(&zed));
     let ada_user = store.accounts().user(ada).unwrap();
     assert!(store.account_files(&ada_user).iter().any(|f| f.file == untouched), "the old meta.json loads");
+}
+
+/// The address the seat and team tests ask from.
+const ORG_IP: &str = "192.0.2.20";
+
+/// An account made with an invite for `seat` (`None`: a plain invite, as from an app before
+/// seats): its id and session.
+fn org_account(store: &mut crate::store::Store, seat: Option<Seat>, email: &str) -> (u64, String) {
+    use figcraft_collab_net::hub::Backend;
+    let (_, code) = match seat {
+        Some(seat) => store.accounts().create_seat_invite(seat),
+        None => store.accounts().create_invite(false),
+    }
+    .unwrap();
+    let auth = AccountAuth::Invite { code, email: email.into(), name: "Someone".into(), password: "a long password".into() };
+    let opened = Backend::open_account(store, ip(ORG_IP), auth).unwrap();
+    (opened.user, opened.session)
+}
+
+fn org_ask(store: &mut crate::store::Store, (user, session): (u64, &str), req: AccountReq) -> AccountReply {
+    use figcraft_collab_net::hub::Backend;
+    Backend::account(store, ip(ORG_IP), user, session, req, &|_: &str| None).reply
+}
+
+fn org_failed(r: AccountReply) -> bool {
+    matches!(r, AccountReply::Failed { .. })
+}
+
+/// What `who` may do in `file`, as their file list says.
+fn org_access(store: &mut crate::store::Store, who: (u64, &str), file: &str) -> Option<Access> {
+    match org_ask(store, who, AccountReq::Files) {
+        AccountReply::Files(files) => files.into_iter().find(|f| f.file == file).map(|f| f.access),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn org_publish(store: &mut crate::store::Store, who: (u64, &str), name: &str) -> AccountReply {
+    let snapshot = Replica::new(figcraft_doc::Document::new(name)).snapshot().unwrap();
+    org_ask(store, who, AccountReq::Publish { name: name.into(), snapshot })
+}
+
+/// Seats: a plain invite makes a viewer, who opens shared files at most to comment and puts no
+/// files on the server; only an admin changes seats (not their own), and lists everyone.
+#[test]
+fn a_viewers_seat_caps_their_access_until_an_admin_raises_it() {
+    let dir = TempDir::new("seats");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    let (ada, ada_s) = org_account(&mut store, Some(Seat::Admin), "ada@example.com");
+    let (dee, dee_s) = org_account(&mut store, Some(Seat::Edit), "dee@example.com");
+    let (vic, vic_s) = org_account(&mut store, None, "vic@example.com");
+    let (ada, dee, vic) = ((ada, ada_s.as_str()), (dee, dee_s.as_str()), (vic, vic_s.as_str()));
+    let AccountReply::Org { seat, teams } = org_ask(&mut store, vic, AccountReq::Org) else { panic!("no org") };
+    assert!(seat == Seat::View && teams.is_empty());
+    assert!(org_failed(org_publish(&mut store, vic, "Mine")), "a viewer publishes nothing");
+    let AccountReply::Published { file: plan } = org_publish(&mut store, dee, "Plan") else { panic!("an editor publishes") };
+    let share = AccountReq::SetMember { file: plan.clone(), email: "vic@example.com".into(), access: Some(Access::Edit) };
+    assert_eq!(org_ask(&mut store, dee, share), AccountReply::Done);
+    assert_eq!(org_access(&mut store, vic, &plan), Some(Access::Comment), "capped by the viewer's seat");
+    assert!(org_failed(org_ask(&mut store, dee, AccountReq::SetSeat { user: vic.0, seat: Seat::Edit })));
+    assert!(org_failed(org_ask(&mut store, ada, AccountReq::SetSeat { user: ada.0, seat: Seat::Edit })), "not your own seat");
+    assert_eq!(org_ask(&mut store, ada, AccountReq::SetSeat { user: vic.0, seat: Seat::Edit }), AccountReply::Done);
+    assert_eq!(org_access(&mut store, vic, &plan), Some(Access::Edit));
+    assert!(matches!(org_ask(&mut store, ada, AccountReq::OrgUsers), AccountReply::OrgUsers(u) if u.len() == 3));
+    assert!(org_failed(org_ask(&mut store, dee, AccountReq::OrgUsers)), "only admins list everyone");
+}
+
+/// Teams: only admins make them and choose who is in them; a team's members edit its files and
+/// see them listed, others don't; a file's owner moves it into a team they are in; deleting a team
+/// sends its files back to their owners' drafts.
+#[test]
+fn team_members_edit_their_teams_files_and_a_deleted_team_returns_them() {
+    let dir = TempDir::new("teams");
+    let mut store = crate::store::Store::open(dir.path(), config(dir.path()).store()).unwrap();
+    let (ada, ada_s) = org_account(&mut store, Some(Seat::Admin), "ada@example.com");
+    let (dee, dee_s) = org_account(&mut store, Some(Seat::Edit), "dee@example.com");
+    let (vic, vic_s) = org_account(&mut store, Some(Seat::Edit), "vic@example.com");
+    let (ada, dee, vic) = ((ada, ada_s.as_str()), (dee, dee_s.as_str()), (vic, vic_s.as_str()));
+    let brand = AccountReq::CreateTeam { name: "Brand".into() };
+    assert!(org_failed(org_ask(&mut store, dee, brand.clone())), "only admins make teams");
+    let AccountReply::Team(brand) = org_ask(&mut store, ada, brand) else { panic!("no team") };
+    assert!(org_failed(org_ask(&mut store, ada, AccountReq::CreateTeam { name: "brand".into() })), "names are unique");
+    let join = |user: u64, member: bool| AccountReq::SetTeamMember { team: brand.id.clone(), user, member };
+    assert!(org_failed(org_ask(&mut store, dee, join(dee.0, true))));
+    assert_eq!(org_ask(&mut store, ada, join(dee.0, true)), AccountReply::Done);
+    let AccountReply::Published { file: logo } = org_publish(&mut store, dee, "Logo") else { panic!() };
+    let team_files = AccountReq::TeamFiles { team: brand.id.clone() };
+    let into = AccountReq::MoveFile { file: logo.clone(), team: Some(brand.id.clone()) };
+    assert!(org_failed(org_ask(&mut store, vic, team_files.clone())), "not in the team");
+    assert!(org_failed(org_ask(&mut store, vic, into.clone())), "not theirs");
+    assert_eq!(org_ask(&mut store, dee, into), AccountReply::Done);
+    assert!(matches!(org_ask(&mut store, dee, team_files), AccountReply::Files(f) if f.len() == 1 && f[0].file == logo));
+    assert_eq!(org_access(&mut store, vic, &logo), None, "outside the team, not shared");
+    assert_eq!(org_ask(&mut store, ada, join(vic.0, true)), AccountReply::Done);
+    assert_eq!(org_access(&mut store, vic, &logo), Some(Access::Edit), "a member edits the team's files");
+    let AccountReply::Org { teams, .. } = org_ask(&mut store, vic, AccountReq::Org) else { panic!() };
+    assert!(teams.len() == 1 && teams[0].member && teams[0].members == 3, "{teams:?}");
+    assert_eq!(org_ask(&mut store, ada, AccountReq::DeleteTeam { team: brand.id.clone() }), AccountReply::Done);
+    assert_eq!(org_access(&mut store, vic, &logo), None);
+    assert_eq!(org_access(&mut store, dee, &logo), Some(Access::Edit), "still the owner's");
 }

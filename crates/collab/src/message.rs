@@ -413,6 +413,9 @@ pub enum Admin {
     /// A one-time invite that makes an account (an admin one when `admin`), as the operator
     /// asks with the key: how the first admin gets in. Servers older than accounts can't read it.
     CreateInvite { admin: bool },
+    /// A one-time invite that makes an account with `seat`, as the operator asks with the key.
+    /// Servers older than seats can't read it.
+    CreateSeatInvite { seat: Seat },
 }
 
 /// The most files an [`AdminReply::Team`] lists (the most recently changed ones).
@@ -1063,6 +1066,83 @@ pub enum AccountReq {
     /// The files this account opened lately, last opened first: at most `limit` (the server caps
     /// it). Only its own opens, admins' too. The answer is [`AccountReply::Recent`].
     Recent { limit: u32 },
+    /// This account's seat and the teams it is in (an admin: every team). The answer is
+    /// [`AccountReply::Org`].
+    Org,
+    /// Every account with its seat (an admin asks). The answer is [`AccountReply::OrgUsers`].
+    OrgUsers,
+    /// Give account `user` a seat (an admin asks; not their own).
+    SetSeat { user: u64, seat: Seat },
+    /// Make a team (an admin asks). The answer is [`AccountReply::Team`].
+    CreateTeam { name: String },
+    /// Rename a team (an admin asks).
+    RenameTeam { team: String, name: String },
+    /// Delete a team (an admin asks); its files go back to their owners' drafts.
+    DeleteTeam { team: String },
+    /// A team's members (an admin or a member asks). The answer is [`AccountReply::OrgUsers`].
+    TeamMembers { team: String },
+    /// Add account `user` to a team, or (`member: false`) take them out (an admin asks).
+    SetTeamMember { team: String, user: u64, member: bool },
+    /// The files of a team (an admin or a member asks). The answer is [`AccountReply::Files`].
+    TeamFiles { team: String },
+    /// Move `file` into a team, or (`None`) out of it, back to its owner's drafts (its owner or an
+    /// admin asks; into a team they are in, unless an admin).
+    MoveFile { file: String, team: Option<String> },
+    /// A one-time code that makes an account with `seat` (an admin asks). The answer is
+    /// [`AccountReply::Invite`].
+    CreateSeatInvite { seat: Seat },
+}
+
+/// What an account may do on the server as a whole. Every file it may open is capped by it: a
+/// viewer views and comments, an editor edits (and makes files), an admin also manages people,
+/// teams and every file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Seat {
+    #[default]
+    View,
+    Edit,
+    Admin,
+}
+
+impl Seat {
+    pub fn id(self) -> &'static str {
+        match self {
+            Seat::View => "view",
+            Seat::Edit => "edit",
+            Seat::Admin => "admin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Seat> {
+        [Seat::View, Seat::Edit, Seat::Admin].into_iter().find(|seat| seat.id() == s)
+    }
+
+    /// The most a file lets someone with this seat do.
+    pub fn cap(self) -> Access {
+        if self == Seat::View { Access::Comment } else { Access::Edit }
+    }
+}
+
+/// A team as an account sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamInfo {
+    pub id: String,
+    pub name: String,
+    /// How many people are in it.
+    pub members: u32,
+    /// The account asking is in it.
+    pub member: bool,
+}
+
+/// An account with its seat, as an admin (or a team's member) sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgUser {
+    pub id: u64,
+    pub email: String,
+    pub name: String,
+    pub seat: Seat,
+    pub disabled: bool,
 }
 
 /// One event of the server's audit log as an admin reads it.
@@ -1211,6 +1291,15 @@ pub enum AccountReply {
     Activity(Vec<ActivityEntry>),
     /// The files this account opened lately, last opened first.
     Recent(Vec<RecentFile>),
+    /// This account's seat and its teams ([`AccountReq::Org`]).
+    Org {
+        seat: Seat,
+        teams: Vec<TeamInfo>,
+    },
+    /// Accounts with their seats.
+    OrgUsers(Vec<OrgUser>),
+    /// A team just made.
+    Team(TeamInfo),
 }
 
 /// (days since 1970-01-01, seconds-of-day, nanos) → (proleptic Gregorian year, the same wall-clock

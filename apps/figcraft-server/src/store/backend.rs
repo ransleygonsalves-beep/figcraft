@@ -64,6 +64,8 @@ fn agent_may(req: &AccountReq, access: Access) -> bool {
         | AccountReq::Recent { .. }
         | AccountReq::Versions { .. }
         | AccountReq::Version { .. }
+        | AccountReq::Org
+        | AccountReq::TeamFiles { .. }
         | AccountReq::SignOut => true,
         AccountReq::Publish { .. } | AccountReq::SaveVersion { .. } | AccountReq::Restored { .. } => access == Access::Edit,
         _ => false,
@@ -92,6 +94,10 @@ fn account_changes(req: &AccountReq) -> bool {
             | AccountReq::Version { .. }
             | AccountReq::AgentTokens
             | AccountReq::Activity { .. }
+            | AccountReq::Org
+            | AccountReq::OrgUsers
+            | AccountReq::TeamMembers { .. }
+            | AccountReq::TeamFiles { .. }
     )
 }
 
@@ -364,6 +370,9 @@ impl Backend for Store {
             Admin::CreateInvite { admin } => {
                 self.accounts.create_invite(admin).map_or_else(failed, |(id, code)| AdminReply::Invite { id, code }.into())
             }
+            Admin::CreateSeatInvite { seat } => {
+                self.accounts.create_seat_invite(seat).map_or_else(failed, |(id, code)| AdminReply::Invite { id, code }.into())
+            }
             // The hub removes people itself (it knows who is connected); it never asks the store.
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
             Admin::Remove { file } => {
@@ -602,6 +611,17 @@ impl Backend for Store {
                 }
                 Err(e) => failed(e),
             },
+            req @ (AccountReq::Org
+            | AccountReq::TeamFiles { .. }
+            | AccountReq::TeamMembers { .. }
+            | AccountReq::MoveFile { .. }
+            | AccountReq::OrgUsers
+            | AccountReq::SetSeat { .. }
+            | AccountReq::CreateTeam { .. }
+            | AccountReq::RenameTeam { .. }
+            | AccountReq::DeleteTeam { .. }
+            | AccountReq::SetTeamMember { .. }
+            | AccountReq::CreateSeatInvite { .. }) => self.org_account(ip, &me, agent.as_ref(), req),
             _ if !me.admin => admin_only(),
             AccountReq::CreateInvite { admin } => match self.accounts.create_invite(admin) {
                 Ok((id, code)) => {
@@ -660,5 +680,104 @@ impl Backend for Store {
 
     fn closing(&self) -> Closing {
         Closing::Restarting
+    }
+}
+
+impl Store {
+    /// The requests about seats and teams (see [`Backend::account`]): looking and moving files for
+    /// everyone who may, the rest for admins.
+    fn org_account(
+        &mut self,
+        ip: IpAddr,
+        me: &figcraft_collab::message::AccountUser,
+        agent: Option<&crate::accounts::Agent>,
+        req: AccountReq,
+    ) -> AccountHandled {
+        let user = me.id;
+        let failed = |reason: String| AccountHandled::from(AccountReply::Failed { reason });
+        let audit = |s: &Store, event: &str, detail: serde_json::Value| s.audit.note(event, Some(user), Some(ip), detail);
+        let me = me.clone();
+        match req {
+            AccountReq::Org => {
+                let (seat, teams) = (self.seat_of(&me), self.accounts.teams(user, me.admin));
+                AccountReply::Org { seat, teams }.into()
+            }
+            AccountReq::TeamFiles { team } => match self.team_files(&me, &team) {
+                Ok(mut files) => {
+                    if let Some(a) = &agent {
+                        files.iter_mut().for_each(|f| f.access = f.access.at_most(a.access));
+                    }
+                    AccountReply::Files(files).into()
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::TeamMembers { team } => match self.accounts.team_has(&team, user) {
+                Some(true) => self.accounts.team_members(&team).map_or_else(failed, |m| AccountReply::OrgUsers(m).into()),
+                Some(false) if me.admin => self.accounts.team_members(&team).map_or_else(failed, |m| AccountReply::OrgUsers(m).into()),
+                Some(false) => failed("you aren't in this team".into()),
+                None => failed("there is no such team (it may have been deleted)".into()),
+            },
+            AccountReq::MoveFile { file, team } => match self.move_file(&me, &file, team.as_deref()) {
+                // Who may open it changed: everyone in it is checked again.
+                Ok(()) => {
+                    audit(self, "file_moved", json!({"file": file, "team": team}));
+                    AccountHandled { members_changed: vec![file], ..AccountReply::Done.into() }
+                }
+                Err(e) => failed(e),
+            },
+            _ if !me.admin => failed("only an admin can do that".into()),
+            AccountReq::OrgUsers => AccountReply::OrgUsers(self.accounts.org_users()).into(),
+            AccountReq::SetSeat { user: target, seat } => match self.accounts.set_seat(user, target, seat) {
+                // A seat caps every file: everyone is checked again.
+                Ok(()) => {
+                    audit(self, "seat_changed", json!({"target": target, "seat": seat.id()}));
+                    AccountHandled { members_changed: self.files.keys().cloned().collect(), ..AccountReply::Done.into() }
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::CreateTeam { name } => match self.accounts.create_team(user, &name) {
+                Ok(team) => {
+                    audit(self, "team_made", json!({"team": team.id, "name": team.name}));
+                    AccountReply::Team(team).into()
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::RenameTeam { team, name } => match self.accounts.rename_team(&team, &name) {
+                Ok(()) => {
+                    audit(self, "team_renamed", json!({"team": team, "name": name}));
+                    AccountReply::Done.into()
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::DeleteTeam { team } => match self.accounts.delete_team(&team) {
+                // Its files go back to their owners' drafts.
+                Ok(()) => {
+                    let files = self.files_in_team(&team);
+                    for f in &files {
+                        if let Err(e) = self.set_team(f, None) {
+                            log::warn!("event=team_file_unmoved file={f} error={e}");
+                        }
+                    }
+                    audit(self, "team_deleted", json!({"team": team, "files": files.len()}));
+                    AccountHandled { members_changed: files, ..AccountReply::Done.into() }
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::SetTeamMember { team, user: target, member } => match self.accounts.set_team_member(&team, target, member) {
+                Ok(()) => {
+                    audit(self, "team_member_changed", json!({"team": team, "target": target, "member": member}));
+                    AccountHandled { members_changed: self.files_in_team(&team), ..AccountReply::Done.into() }
+                }
+                Err(e) => failed(e),
+            },
+            AccountReq::CreateSeatInvite { seat } => match self.accounts.create_seat_invite(seat) {
+                Ok((id, code)) => {
+                    audit(self, "invite_made", json!({"invite": id, "seat": seat.id()}));
+                    AccountReply::Invite { id, code }.into()
+                }
+                Err(e) => failed(e),
+            },
+            _ => failed("the server answered something else".into()),
+        }
     }
 }
