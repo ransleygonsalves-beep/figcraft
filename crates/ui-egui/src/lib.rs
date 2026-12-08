@@ -376,6 +376,7 @@ pub use dialogs::vectorize_progress;
 pub use home::accounts;
 pub use home::home_recents;
 pub use home::online;
+pub use home::settings;
 pub use home::sign_in;
 pub use panels::assets_panel;
 pub use panels::component_panel;
@@ -509,6 +510,7 @@ pub struct UiState {
     pub about: bool,
     /// The tab the About window shows.
     pub about_tab: dialogs::AboutTab,
+    pub prefs_tab: dialogs::PrefsTab,
     pub preferences: bool,
     /// A menu command that needs a value before the engine can run it.
     pub menu_input: Option<dialogs::MenuInput>,
@@ -696,9 +698,9 @@ pub struct UiState {
     pub plugin_form: Option<plugins_ui::PluginForm>,
     /// Live sessions: remote cursors as drawn, the Join dialog.
     pub live: live::LiveUi,
-    /// Home ▸ Online.
+    /// Home ▸ Team.
     pub online: online::OnlineUi,
-    /// Home ▸ Online ▸ Your team's server: signing in, the files shared with you, sharing.
+    /// Home ▸ Team ▸ Your team's server: signing in, the files shared with you, sharing.
     pub account: accounts::AccountUi,
     /// Team mode's sign-in screen (the browser build for one team's server).
     pub sign_in: sign_in::SignInUi,
@@ -747,6 +749,7 @@ impl Default for UiState {
             variables: None,
             about: false,
             about_tab: dialogs::AboutTab::About,
+            prefs_tab: dialogs::PrefsTab::General,
             preferences: false,
             menu_input: None,
             rename_file: false,

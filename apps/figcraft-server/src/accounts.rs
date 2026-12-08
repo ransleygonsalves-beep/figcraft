@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use figcraft_collab::message::{Access, AccountUser, AgentTokenInfo};
+use figcraft_collab::message::{Access, AccountUser, AgentTokenInfo, OrgUser, Seat, TeamInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::disk;
@@ -45,6 +45,11 @@ pub const MIN_PASSWORD: usize = 8;
 const MAX_PASSWORD: usize = 256;
 const MAX_EMAIL: usize = 254;
 const MAX_NAME: usize = 64;
+/// The most teams kept, and the longest team name (characters).
+const MAX_TEAMS: usize = 500;
+const MAX_TEAM_NAME: usize = 64;
+/// What asking about a team that isn't there says.
+const NO_TEAM: &str = "there is no such team (it may have been deleted)";
 /// The most accounts, open invites and sessions kept.
 const MAX_USERS: usize = 10_000;
 const MAX_INVITES: usize = 1_000;
@@ -68,6 +73,25 @@ struct Kept {
     sessions: Vec<SessionRec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resets: Vec<ResetRec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    teams: Vec<TeamRec>,
+}
+
+/// A team: a name and the accounts in it. Its files say they are in it (their `meta.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct TeamRec {
+    id: String,
+    name: String,
+    #[serde(default)]
+    members: Vec<u64>,
+    created: u64,
+}
+
+impl TeamRec {
+    fn shown(&self, asking: u64) -> TeamInfo {
+        let members = u32::try_from(self.members.len()).unwrap_or(u32::MAX);
+        TeamInfo { id: self.id.clone(), name: self.name.clone(), members, member: self.members.contains(&asking) }
+    }
 }
 
 /// A password reset code not used yet.
@@ -92,11 +116,29 @@ struct User {
     #[serde(default)]
     disabled: bool,
     created: u64,
+    /// A viewer's seat (views and comments everywhere). Accounts made before seats have none:
+    /// they keep editing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    viewer: bool,
 }
 
 impl User {
     fn shown(&self) -> AccountUser {
         AccountUser { id: self.id, email: self.email.clone(), name: self.name.clone(), admin: self.admin, disabled: self.disabled }
+    }
+
+    fn seat(&self) -> Seat {
+        if self.admin {
+            Seat::Admin
+        } else if self.viewer {
+            Seat::View
+        } else {
+            Seat::Edit
+        }
+    }
+
+    fn org(&self) -> OrgUser {
+        OrgUser { id: self.id, email: self.email.clone(), name: self.name.clone(), seat: self.seat(), disabled: self.disabled }
     }
 }
 
@@ -115,6 +157,23 @@ struct Invite {
     /// The files shared with that email meanwhile: its account gets them once it is made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shares: Vec<(String, Access)>,
+    /// The seat the account gets; without one (invites from before seats, from an app that
+    /// doesn't choose, or made by sharing), an admin's invite makes an admin, one made by sharing a
+    /// file to edit an editor (the admin who shared chose edit), and any other a viewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seat: Option<Seat>,
+}
+
+impl Invite {
+    fn seat(&self) -> Seat {
+        self.seat.unwrap_or(if self.admin {
+            Seat::Admin
+        } else if self.shares.iter().any(|(_, a)| *a == Access::Edit) {
+            Seat::Edit
+        } else {
+            Seat::View
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -405,8 +464,15 @@ impl Accounts {
         })
     }
 
-    /// A one-time code that makes an account (an admin one when `admin`): its id and the code.
+    /// A one-time code that makes an account (an admin one when `admin`, else a viewer): its id
+    /// and the code.
     pub fn create_invite(&mut self, admin: bool) -> Result<(String, String), String> {
+        self.create_seat_invite(if admin { Seat::Admin } else { Seat::View })
+    }
+
+    /// A one-time code that makes an account with `seat`: its id and the code.
+    pub fn create_seat_invite(&mut self, seat: Seat) -> Result<(String, String), String> {
+        let admin = seat == Seat::Admin;
         let code = figcraft_collab_net::token::secret()?;
         let id = figcraft_collab_net::token::file_id()?;
         let t = now();
@@ -416,7 +482,7 @@ impl Accounts {
             if k.invites.len() >= MAX_INVITES {
                 return Err(format!("there are {MAX_INVITES} invites not used yet: withdraw some first"));
             }
-            k.invites.push(Invite { id: i, hash: h, admin, created: t, expires: t + INVITE_SECS, email: None, shares: Vec::new() });
+            k.invites.push(Invite { id: i, hash: h, admin, created: t, expires: t + INVITE_SECS, email: None, shares: Vec::new(), seat: Some(seat) });
             Ok(())
         })?;
         Ok((id, code))
@@ -440,7 +506,7 @@ impl Accounts {
                 return Err(format!("there are {MAX_INVITES} invites not used yet: withdraw some first"));
             }
             let shares = vec![(file.to_string(), access)];
-            k.invites.push(Invite { id: i, hash: h, admin: false, created: t, expires: t + INVITE_SECS, email: Some(email), shares });
+            k.invites.push(Invite { id: i, hash: h, admin: false, created: t, expires: t + INVITE_SECS, email: Some(email), shares, seat: None });
             Ok(())
         })?;
         Ok((id, code))
@@ -499,11 +565,21 @@ impl Accounts {
             let for_me = invite.email.is_some();
             let mine = |i: &Invite| i.id == invite.id || (for_me && i.email.as_deref() == Some(email.as_str()));
             let shares: Vec<(String, Access)> = k.invites.iter().filter(|i| mine(i) && i.expires > t).flat_map(|i| i.shares.clone()).collect();
-            k.users.push(User { id, email: email.clone(), name, password, admin: invite.admin, disabled: false, created: t });
+            let seat = invite.seat();
+            k.users.push(User {
+                id,
+                email: email.clone(),
+                name,
+                password,
+                admin: seat == Seat::Admin,
+                disabled: false,
+                created: t,
+                viewer: seat == Seat::View,
+            });
             k.invites.retain(|i| !mine(i));
             Ok((id, shares))
         })?;
-        log::info!("event=account_made user={id} admin={} shares={}", invite.admin, shares.len());
+        log::info!("event=account_made user={id} seat={} shares={}", invite.seat().id(), shares.len());
         let mut signed = self.new_session(id)?;
         signed.shares = shares;
         Ok(signed)
@@ -542,6 +618,107 @@ impl Accounts {
             }
             if disabled == Some(true) {
                 k.sessions.retain(|s| s.user != id);
+            }
+            Ok(())
+        })
+    }
+
+    /// Account `id`'s seat (`None`: no such account).
+    pub fn seat(&self, id: u64) -> Option<Seat> {
+        self.kept.users.iter().find(|u| u.id == id).map(User::seat)
+    }
+
+    /// Every account with its seat.
+    pub fn org_users(&self) -> Vec<OrgUser> {
+        self.kept.users.iter().map(User::org).collect()
+    }
+
+    /// Give account `id` `seat`, as admin `by` asks: not their own, and the server keeps an admin.
+    pub fn set_seat(&mut self, by: u64, id: u64, seat: Seat) -> Result<(), String> {
+        if by == id {
+            return Err("you can't change your own seat: another admin does".into());
+        }
+        if !self.kept.users.iter().any(|u| u.id == id) {
+            return Err("no such account".into());
+        }
+        self.change(|k| {
+            if let Some(u) = k.users.iter_mut().find(|u| u.id == id) {
+                (u.admin, u.viewer) = (seat == Seat::Admin, seat == Seat::View);
+            }
+            if !k.users.iter().any(|u| u.admin && !u.disabled) {
+                return Err("the server needs at least one admin who isn't disabled".into());
+            }
+            Ok(())
+        })
+    }
+
+    /// The teams `asking` sees: every team for an admin, else the ones they are in; by name.
+    pub fn teams(&self, asking: u64, admin: bool) -> Vec<TeamInfo> {
+        let mut out: Vec<TeamInfo> = self.kept.teams.iter().filter(|t| admin || t.members.contains(&asking)).map(|t| t.shown(asking)).collect();
+        out.sort_by_key(|t| t.name.to_lowercase());
+        out
+    }
+
+    /// Whether team `team` exists, and whether account `user` is in it.
+    pub fn team_has(&self, team: &str, user: u64) -> Option<bool> {
+        self.kept.teams.iter().find(|t| t.id == team).map(|t| t.members.contains(&user))
+    }
+
+    /// The members of team `team`, with their seats.
+    pub fn team_members(&self, team: &str) -> Result<Vec<OrgUser>, String> {
+        let t = self.kept.teams.iter().find(|t| t.id == team).ok_or(NO_TEAM)?;
+        Ok(self.kept.users.iter().filter(|u| t.members.contains(&u.id)).map(User::org).collect())
+    }
+
+    /// Make a team named `name`, with `by` (the admin making it) in it.
+    pub fn create_team(&mut self, by: u64, name: &str) -> Result<TeamInfo, String> {
+        let name = team_name(name)?;
+        let id = figcraft_collab_net::token::file_id()?;
+        let rec = TeamRec { id, name, members: vec![by], created: now() };
+        let shown = rec.shown(by);
+        self.change(|k| {
+            if k.teams.len() >= MAX_TEAMS {
+                return Err(format!("this server keeps at most {MAX_TEAMS} teams"));
+            }
+            if k.teams.iter().any(|t| t.name.eq_ignore_ascii_case(&rec.name)) {
+                return Err("there is already a team with that name".into());
+            }
+            k.teams.push(rec);
+            Ok(())
+        })?;
+        Ok(shown)
+    }
+
+    pub fn rename_team(&mut self, team: &str, name: &str) -> Result<(), String> {
+        let name = team_name(name)?;
+        self.change(|k| {
+            if k.teams.iter().any(|t| t.id != team && t.name.eq_ignore_ascii_case(&name)) {
+                return Err("there is already a team with that name".into());
+            }
+            let t = k.teams.iter_mut().find(|t| t.id == team).ok_or(NO_TEAM)?;
+            t.name = name;
+            Ok(())
+        })
+    }
+
+    pub fn delete_team(&mut self, team: &str) -> Result<(), String> {
+        self.change(|k| {
+            let before = k.teams.len();
+            k.teams.retain(|t| t.id != team);
+            if k.teams.len() == before { Err(NO_TEAM.into()) } else { Ok(()) }
+        })
+    }
+
+    /// Put account `user` in team `team`, or take them out.
+    pub fn set_team_member(&mut self, team: &str, user: u64, member: bool) -> Result<(), String> {
+        if !self.kept.users.iter().any(|u| u.id == user) {
+            return Err("no such account".into());
+        }
+        self.change(|k| {
+            let t = k.teams.iter_mut().find(|t| t.id == team).ok_or(NO_TEAM)?;
+            t.members.retain(|m| *m != user);
+            if member {
+                t.members.push(user);
             }
             Ok(())
         })
@@ -603,6 +780,12 @@ fn check_email(email: &str) -> Result<String, String> {
 }
 
 /// A person's name: one line, no control characters, at most [`MAX_NAME`] characters.
+/// A team's name as kept: trimmed, without control characters, not empty, cut short.
+fn team_name(name: &str) -> Result<String, String> {
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_TEAM_NAME).collect();
+    if name.is_empty() { Err("give the team a name".into()) } else { Ok(name) }
+}
+
 fn clean_name(name: &str) -> String {
     let one: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     one.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME).collect()

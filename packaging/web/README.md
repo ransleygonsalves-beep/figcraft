@@ -37,7 +37,7 @@ other machines, serve the site over `http://` on a trusted network (or use the d
 A site served beside its own `figcraft-server` can name it in `index.html`:
 `<meta name="figcraft-server" content="wss://figcraft.example.com/">` (a `ws://` or `wss://`
 address without a query). The page then uses it as the server for online sharing, join codes and
-the server's team list (Home ▸ Online), without anyone setting it in Preferences.
+the server's team list (Home ▸ Team), without anyone setting it in Preferences.
 
 With `<meta name="figcraft-sign-in" content="required">` as well, the page is in team mode: it opens
 on a sign-in screen for that server (optionally branded with `figcraft-brand-logo` and

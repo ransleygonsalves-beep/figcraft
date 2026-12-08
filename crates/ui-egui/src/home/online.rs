@@ -1,4 +1,6 @@
-//! Home ▸ Online: the files you put on a server from this computer (`collab.files`), each with
+//! Home ▸ Team: your team's server (signed in, its files shared with people as cards or a table:
+//! [`crate::home_recents::show`]; your own unshared ones are under Drafts), then the files you put
+//! on a server from this computer (`collab.files`), each with
 //! where it is, whether others get in and when it was last opened. A row opens its file as its
 //! owner; its menu starts or stops sharing, copies the join code or link, renames it on the
 //! server, removes it from the server (confirmed) or forgets it here. Nothing is asked of a
@@ -88,7 +90,7 @@ pub(crate) fn open(app: &mut FigApp, f: &OnlineFile) {
     }
 }
 
-/// The Online section of the home screen, in `main`.
+/// Shared with you, on the home screen, in `main`: one scrolling page.
 pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
     let ctx = ui.ctx().clone();
     // Shown again after something else was: ask the servers.
@@ -96,49 +98,82 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
     if app.ui.online.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame) {
         refresh(app, &ctx);
     }
-    ui.painter().text(main.min, Align2::LEFT_TOP, tr("Online files"), semibold(18.0), t.text);
-    let body = Rect::from_min_max(pos2(main.min.x, main.min.y + 40.0), pos2(main.min.x + main.width().min(720.0), main.max.y));
+    ui.painter().text(main.min, Align2::LEFT_TOP, tr("Shared with you"), semibold(18.0), t.text);
+    let body = Rect::from_min_max(pos2(main.min.x, main.min.y + 40.0), main.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        widgets::label(
-            ui,
-            tr("The files you shared or published online from this computer. They stay on their server until you remove them."),
-            t.text_secondary,
-        );
-        ui.add_space(6.0);
-        crate::accounts::section(app, ui, t);
-        ui.add_space(10.0);
-        widgets::separator(ui);
-        ui.add_space(6.0);
-        status(app, ui, t);
-        if let Some(session) = app.ui.live.home_join {
-            crate::live::join_status(app, ui, t, session);
-        }
-        let files = app.session.prefs.online_files.clone();
-        let team = app.session.team().cloned();
-        // The hint is for when nothing is listed at all: not under the files of your team's
-        // server or its team list, and not in team mode, where files go to the team's server by
-        // themselves and its section above says when none are shared with you.
-        let listed = !files.is_empty()
-            || app.ui.account.files.as_ref().is_some_and(|f| !f.is_empty())
-            || team.as_ref().is_some_and(|team| matches!(&team.list, TeamList::Files { files, .. } if !files.is_empty()));
-        if !listed && crate::team::server(app).is_none() {
+        egui::ScrollArea::vertical().id_salt("home_team").auto_shrink([false, false]).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.scope(|ui| {
+                ui.set_max_width(720.0);
+                crate::accounts::section(app, ui, t);
+            });
+            // With teams, others' files shared with you outside your teams (a team's files are on its
+            // page); on a server from before teams, every shared file, yours too.
+            if let Some(files) = crate::accounts::team_files(app, &ctx, "team") {
+                let org = crate::accounts::org(app, &ctx).filter(|o| o.supported);
+                let listed = |e: &crate::home_recents::TeamEntry| match &org {
+                    Some(org) => !e.owner && org.team_of(&e.file).is_none(),
+                    None => e.shared != Some(false),
+                };
+                let shared: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(listed)).collect();
+                let empty = if crate::accounts::asking(app) {
+                    tr("Asking the server…")
+                } else if org.is_some() {
+                    tr("Nothing is shared with you yet. Files people share with your email are listed here; your teams' files are on their pages.")
+                } else {
+                    tr("Nothing is shared with you yet. Files people share with your email, and your files once you share them, are listed here.")
+                };
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    crate::home_recents::show(app, ui, t, tr("Team files"), shared, empty);
+                });
+            }
+            if let Some(session) = app.ui.live.home_join {
+                crate::live::join_status(app, ui, t, session);
+            }
+            ui.add_space(10.0);
+            others(app, ui, t);
+        });
+    });
+}
+
+/// The files you put on a server from this computer (without an account), and the server's team
+/// list when its operator keeps one: listed only when there are any.
+fn others(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let files = app.session.prefs.online_files.clone();
+    let team = app.session.team().cloned();
+    let something = !files.is_empty()
+        || team.as_ref().is_some_and(|team| !matches!(&team.list, TeamList::None))
+        || !app.session.live.servers.is_empty()
+        || app.session.waiting_for(FILES)
+        || app.session.waiting_for(MANAGE);
+    ui.set_max_width(720.0);
+    if !something {
+        // In team mode files go to the team's server by themselves: nothing to say here.
+        if crate::team::server(app).is_none() {
             ui.add_space(8.0);
             widgets::label(ui, tr("Nothing online yet. Use Share on a file to put it online and it is listed here."), t.text_secondary);
         }
-        ui.add_space(6.0);
-        let busy = app.session.waiting_for(MANAGE);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for f in &files {
-                row(app, ui, t, f, busy);
-            }
-            if let Some(team) = &team {
-                team_section(app, ui, t, team);
-            }
-        });
-    });
+        return;
+    }
+    widgets::separator(ui);
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tr("Published from this computer")).font(semibold(12.0)).color(t.text_secondary));
+    widgets::label(
+        ui,
+        tr("The files you shared or published online from this computer. They stay on their server until you remove them."),
+        t.text_secondary,
+    );
+    status(app, ui, t);
+    let busy = app.session.waiting_for(MANAGE);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for f in &files {
+        row(app, ui, t, f, busy);
+    }
+    if let Some(team) = &team {
+        team_section(app, ui, t, team);
+    }
 }
 
 /// What the servers are being asked, and which couldn't say.
@@ -429,7 +464,7 @@ pub fn inspect(app: &FigApp) -> Value {
         TeamList::Offline(_) => json!({"state": "offline", "files": []}),
     });
     json!({
-        "open": app.ui.home_view.section == crate::home::Section::Online,
+        "open": app.ui.home_view.section == crate::home::Section::Shared,
         "files": files,
         "team": team,
         "checking": app.session.waiting_for(FILES),

@@ -132,6 +132,7 @@ impl Store {
             editors: Vec::new(),
             checkpoint: 0,
             opened_by: std::collections::BTreeMap::new(),
+            team: None,
         };
         let dir = self.dir(&id);
         let written = fs::create_dir_all(&dir)

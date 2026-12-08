@@ -9,7 +9,7 @@
 
 use figcraft_collab::Replica;
 use figcraft_collab::message::{
-    ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, Member, RecentFile, VersionInfo,
+    ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, Member, OrgUser, RecentFile, Seat, TeamInfo, VersionInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -192,10 +192,25 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"accounts": s.prefs.accounts.iter().map(SignedIn::shown).collect::<Vec<_>>()}))
 }
 
+/// The files you may open, each with `shared` (someone besides its owner may open it) when the
+/// server says who may: Home ▸ Drafts lists your files shared with no one, Team the shared ones.
+/// Who may open each file is asked in one more exchange; an account that may not ask (an agent's
+/// token), or a file gone in between, leaves `shared` out rather than failing the list.
 fn files(s: &mut Session, p: &Value) -> Result<Value> {
     let (server, replies) = as_me(s, "account.files", p, vec![AccountReq::Files])?;
     let Some(AccountReply::Files(files)) = replies.first() else { return Err(EngineError::Other("the server answered something else".into())) };
-    Ok(json!({"server": server, "files": files.iter().map(file_json).collect::<Vec<_>>()}))
+    let mut out: Vec<Value> = files.iter().map(file_json).collect();
+    if !files.is_empty() {
+        let asks = files.iter().map(|f| AccountReq::Members { file: f.file.clone() }).collect();
+        if let Ok((_, members)) = as_me(s, "account.files", &json!({"server": server}), asks) {
+            for (f, reply) in out.iter_mut().zip(&members) {
+                if let AccountReply::Members(list) = reply {
+                    f["shared"] = json!(list.iter().any(|m| !m.owner));
+                }
+            }
+        }
+    }
+    Ok(json!({"server": server, "files": out}))
 }
 
 /// The files you opened lately on the server, last opened first (your own opens only, an admin's
@@ -315,12 +330,94 @@ fn share(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn invite(s: &mut Session, p: &Value) -> Result<Value> {
-    let admin = boolean(p, "admin").unwrap_or(false);
-    let (server, replies) = as_me(s, "account.invite", p, vec![AccountReq::CreateInvite { admin }])?;
+    const CMD: &str = "account.invite";
+    // With a seat, the server makes the account with it; without one (and on a server from before
+    // seats), an admin's invite makes an admin and any other a viewer.
+    let seat = string(p, "seat").map(|v| Seat::parse(&v).ok_or_else(|| bad(CMD, "`seat` is view, edit or admin"))).transpose()?;
+    let admin = seat.map_or_else(|| boolean(p, "admin").unwrap_or(false), |seat| seat == Seat::Admin);
+    let req = seat.map_or(AccountReq::CreateInvite { admin }, |seat| AccountReq::CreateSeatInvite { seat });
+    let (server, replies) = as_me(s, CMD, p, vec![req])?;
     let Some(AccountReply::Invite { id, code }) = replies.first() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
-    Ok(json!({"server": server, "id": id, "code": code, "admin": admin}))
+    let seat = seat.unwrap_or(if admin { Seat::Admin } else { Seat::View });
+    Ok(json!({"server": server, "id": id, "code": code, "admin": admin, "seat": seat.id()}))
+}
+
+fn team_json(t: &TeamInfo) -> Value {
+    json!({"id": t.id, "name": t.name, "members": t.members, "member": t.member})
+}
+
+fn org_user_json(u: &OrgUser) -> Value {
+    json!({"id": u.id, "email": u.email, "name": u.name, "seat": u.seat.id(), "disabled": u.disabled})
+}
+
+/// An account id param (`key`), as the server's lists give it.
+fn account_id(cmd: &str, p: &Value, key: &str) -> Result<u64> {
+    num(p, key).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64).ok_or_else(|| bad(cmd, format!("`{key}` is an account's id")))
+}
+
+/// Your seat and teams, each with the ids of its files (one more batch of asks, so Home can tell
+/// your drafts and the files shared with you from the teams' files).
+fn org(s: &mut Session, p: &Value) -> Result<Value> {
+    let (server, replies) = as_me(s, "account.org", p, vec![AccountReq::Org])?;
+    let Some(AccountReply::Org { seat, teams }) = replies.first() else {
+        return Err(EngineError::Other("the server answered something else".into()));
+    };
+    let mut out: Vec<Value> = teams.iter().map(team_json).collect();
+    if !teams.is_empty() {
+        let asks = teams.iter().map(|t| AccountReq::TeamFiles { team: t.id.clone() }).collect();
+        let (_, lists) = as_me(s, "account.org", &json!({"server": server}), asks)?;
+        for (t, reply) in out.iter_mut().zip(&lists) {
+            if let AccountReply::Files(files) = reply {
+                t["files"] = json!(files.iter().map(|f| f.file.clone()).collect::<Vec<_>>());
+            }
+        }
+    }
+    Ok(json!({"server": server, "seat": seat.id(), "teams": out}))
+}
+
+/// The accounts a request lists (`account.orgUsers`, `account.teamMembers`).
+fn org_users(s: &mut Session, cmd: &str, p: &Value, req: AccountReq) -> Result<Value> {
+    let (server, replies) = as_me(s, cmd, p, vec![req])?;
+    let Some(AccountReply::OrgUsers(list)) = replies.first() else {
+        return Err(EngineError::Other("the server answered something else".into()));
+    };
+    Ok(json!({"server": server, "users": list.iter().map(org_user_json).collect::<Vec<_>>()}))
+}
+
+fn set_seat(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "account.setSeat";
+    let id = account_id(CMD, p, "id")?;
+    let seat = string(p, "seat").and_then(|v| Seat::parse(&v)).ok_or_else(|| bad(CMD, "`seat` is view, edit or admin"))?;
+    simple(s, CMD, p, AccountReq::SetSeat { user: id, seat })
+}
+
+fn create_team(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "account.createTeam";
+    let name = req_string(CMD, p, "name")?;
+    let (server, replies) = as_me(s, CMD, p, vec![AccountReq::CreateTeam { name }])?;
+    let Some(AccountReply::Team(team)) = replies.first() else {
+        return Err(EngineError::Other("the server answered something else".into()));
+    };
+    Ok(json!({"server": server, "team": team_json(team)}))
+}
+
+fn team_files(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "account.teamFiles";
+    let team = req_string(CMD, p, "team")?;
+    let (server, replies) = as_me(s, CMD, p, vec![AccountReq::TeamFiles { team: team.clone() }])?;
+    let Some(AccountReply::Files(files)) = replies.first() else {
+        return Err(EngineError::Other("the server answered something else".into()));
+    };
+    Ok(json!({"server": server, "team": team, "files": files.iter().map(file_json).collect::<Vec<_>>()}))
+}
+
+fn move_file(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "account.moveFile";
+    let file = req_string(CMD, p, "file")?;
+    let team = string(p, "team").filter(|t| !t.is_empty());
+    simple(s, CMD, p, AccountReq::MoveFile { file, team })
 }
 
 fn invites(s: &mut Session, p: &Value) -> Result<Value> {
@@ -553,7 +650,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.files",
             "Your files on the server",
-            "{server?}  the files shared with your account (an admin: every file), most recently changed first: {server, files: [{file, name, access (edit|comment|view), owner, updated}]}",
+            "{server?}  the files shared with your account (an admin: every file), most recently changed first: {server, files: [{file, name, access (edit|comment|view), owner, updated, shared? (someone besides its owner may open it; left out when the account may not ask who may, such as an agent)}]}",
             false,
             files
         ),
@@ -617,7 +714,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.invite",
             "Invite someone",
-            "{server?, admin? (bool: the account will be an admin)}  a one-time code that makes an account, good for 7 days: {server, id, code, admin} (admins)",
+            "{server?, seat? (view|edit|admin: the account's seat), admin? (bool, without seat: an admin, else a viewer)}  a one-time code that makes an account, good for 7 days: {server, id, code, admin, seat} (admins)",
             false,
             invite
         ),
@@ -733,6 +830,67 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id}  puts a version of the open tab's file from its history on the server in place of the design, for everyone in it (one undo step; comments stay; the design as it was is kept in this computer's history first)",
             true,
             restore_server_version
+        ),
+        spec!(
+            "account.org",
+            "Your seat and teams",
+            "{server?}  your seat on the server (view: views and comments; edit: edits and makes files; admin: also manages people, teams and every file) and the teams you are in (an admin: every team), with their files' ids: {server, seat, teams: [{id, name, members, member, files: [id]}]}",
+            false,
+            org
+        ),
+        spec!(
+            "account.orgUsers",
+            "Everyone on the server",
+            "{server?}  every account with its seat: {server, users: [{id, email, name, seat, disabled}]} (admins)",
+            false,
+            |s, p| org_users(s, "account.orgUsers", p, AccountReq::OrgUsers)
+        ),
+        spec!("account.setSeat", "Change someone's seat", "{server?, id, seat (view|edit|admin)}  not your own (admins)", false, set_seat),
+        spec!(
+            "account.createTeam",
+            "Make a team",
+            "{server?, name}  you are in it: {server, team: {id, name, members, member}} (admins)",
+            false,
+            create_team
+        ),
+        spec!("account.renameTeam", "Rename a team", "{server?, team, name} (admins)", false, |s, p| {
+            const CMD: &str = "account.renameTeam";
+            let req = AccountReq::RenameTeam { team: req_string(CMD, p, "team")?, name: req_string(CMD, p, "name")? };
+            simple(s, CMD, p, req)
+        }),
+        spec!("account.deleteTeam", "Delete a team", "{server?, team}  its files go back to their owners' drafts (admins)", false, |s, p| {
+            let req = AccountReq::DeleteTeam { team: req_string("account.deleteTeam", p, "team")? };
+            simple(s, "account.deleteTeam", p, req)
+        }),
+        spec!(
+            "account.teamMembers",
+            "A team's members",
+            "{server?, team}  {server, users: [{id, email, name, seat, disabled}]} (admins and the team's members)",
+            false,
+            |s, p| {
+                let req = AccountReq::TeamMembers { team: req_string("account.teamMembers", p, "team")? };
+                org_users(s, "account.teamMembers", p, req)
+            }
+        ),
+        spec!("account.setTeamMember", "Add someone to a team or take them out", "{server?, team, id, member (bool)} (admins)", false, |s, p| {
+            const CMD: &str = "account.setTeamMember";
+            let member = boolean(p, "member").ok_or_else(|| bad(CMD, "say `member` (true or false)"))?;
+            let req = AccountReq::SetTeamMember { team: req_string(CMD, p, "team")?, user: account_id(CMD, p, "id")?, member };
+            simple(s, CMD, p, req)
+        }),
+        spec!(
+            "account.teamFiles",
+            "A team's files",
+            "{server?, team}  {server, team, files: [{file, name, access, owner, updated}]} (admins and the team's members)",
+            false,
+            team_files
+        ),
+        spec!(
+            "account.moveFile",
+            "Move a file to a team",
+            "{server?, file, team? (a team's id; none: back to its owner's drafts)}  (its owner or an admin; into a team you are in unless an admin)",
+            false,
+            move_file
         ),
     ]
 }

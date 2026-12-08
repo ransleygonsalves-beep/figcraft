@@ -521,9 +521,11 @@ fn the_join_field_takes_a_code_or_a_link_and_enter_joins() {
 }
 
 #[test]
-fn the_home_screen_joins_with_a_code_and_opens_the_file() {
+fn home_settings_server_joins_with_a_code_and_opens_the_file() {
     let (mut h, script) = harness();
     h.app.ui.home = true;
+    h.app.ui.home_view.section = crate::home::Section::Settings;
+    h.app.ui.home_view.settings.tab = crate::settings::Tab::Server;
     let shapes = h.frames(2);
     assert!(has_text(&shapes, "Join with a code") && has_text(&shapes, "Code or invite link") && has_text(&shapes, "Join"));
     click(&mut h, &shapes, "Code or invite link");
@@ -566,21 +568,23 @@ fn the_join_dialog_is_the_same_field() {
 }
 
 #[test]
-fn the_server_preference_resets_and_turns_online_sharing_off() {
+fn the_server_setting_resets_and_turns_online_sharing_off() {
     let (mut h, script) = harness();
-    h.app.ui.preferences = true;
+    h.app.ui.home = true;
+    h.app.ui.home_view.section = crate::home::Section::Settings;
+    h.app.ui.home_view.settings.tab = crate::settings::Tab::Server;
     let shapes = h.frames(2);
-    assert!(has_text(&shapes, "Server for online sharing") && has_text(&shapes, "Reset"));
+    assert!(has_text(&shapes, "Your team's server") && has_text(&shapes, "Reset"));
     click(&mut h, &shapes, "Reset");
     assert_eq!(h.app.session.prefs.publish_server, DEFAULT_SERVER);
     // Off: Preferences say what that means, and the popover offers the local network only.
     h.app.session.execute("pref.publishServer", &json!({"url": ""})).unwrap();
     let shapes = h.frames(2);
     assert!(has_text(&shapes, "Online sharing is off: files are shared on the local network only."));
-    h.app.ui.preferences = false;
+    h.app.ui.home = false;
     h.frames(2);
     let shapes = open(&mut h);
-    assert!(has_text(&shapes, "Sharing on the local network (online sharing is off: no server is set in Preferences)."));
+    assert!(has_text(&shapes, "Sharing on the local network (online sharing is off: no server is set in Home ▸ Settings ▸ Server)."));
     assert!(!has_text(&shapes, "Online") && has_text(&shapes, "Start sharing"));
     click(&mut h, &shapes, "Start sharing");
     let s = script.lock().unwrap();

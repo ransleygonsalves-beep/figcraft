@@ -66,7 +66,7 @@ On a server [open to the public](#running-a-public-server) the address alone is 
 (`wss://figcraft.example.com/`): the dialog asks the server first and shows that no key is needed,
 who runs it ("Hosted by …" and a link to its terms) and how long unopened files are kept. Publishing
 then also gives an **owner token**, shown once with the links in a **File published** window. The
-app keeps it with your preferences and lists the file under [Home ▸ Online](#your-online-files),
+app keeps it with your preferences and lists the file under [Home ▸ Shared with you](#your-online-files),
 where it can be opened, shared, renamed and removed later without the token in hand; copy it if
 you want to manage the file from another computer or a script (`collab.manageFile` from
 [MCP](mcp.md#live-sessions)). The Share popover shows the server's line
@@ -78,7 +78,7 @@ and the date the server deletes the file unless someone opens it.
 above on a server open to the public: it publishes the open file to the server in **Preferences ▸
 Server for online sharing** (the FigCraft server unless you put yours there; Reset goes back; empty
 turns online sharing off), then shows a **join code** such as `K7M-2QX-9TD` in place of the links.
-Someone else types it under **Share ▸ Join with a code** (or on the home screen, or
+Someone else types it under **Share ▸ Join with a code** (or under Home ▸ Settings ▸ Server, or
 `collab.join {code}`) with the same server in their Preferences, and is in the file. The popover
 switches between the code that lets people edit and the one that only lets them view.
 
@@ -179,7 +179,7 @@ someone in, so keep it off on a server open to anyone.
   Start sharing** puts it there (the app makes such links), **Stop sharing** takes it off. Files
   only published, or shared with links that have no code, aren't listed. The list names each file,
   when it last changed and how many people are in it, most recently changed first (at most 500).
-- **In the app.** Home ▸ Online asks the server in **Preferences ▸ Server for online sharing** for
+- **In the app.** Home ▸ Shared with you asks the server in **Home ▸ Settings ▸ Server** for
   its list each time it opens (not the public server FigCraft ships with, which keeps none) and
   shows it below your own online files, under **Shared by your team on …**. Clicking a row joins
   the file. Scripts and agents read it from `collab.files {refresh: true}` (`team`).
@@ -378,10 +378,22 @@ kept as Argon2id hashes in `<data>/accounts.json`, and the app keeps a session t
 password.
 
 - **The first admin.** On the server's machine, `figcraft-server invite --admin` prints a one-time
-  code. In the app: Home ▸ Online ▸ **I have an invite**, with the server's address, the code, a
+  code. In the app: Home ▸ Shared with you ▸ **I have an invite**, with the server's address, the code, a
   name, an email and a password (at least 8 characters). That account is an admin.
-- **Inviting people.** An admin opens Home ▸ Online ▸ **Admin** ▸ Invites and makes an invite
-  (an admin one, or not): a code that works once, for 7 days, shown once. The server sends no
+- **Seats.** Everyone has a seat: a **viewer** views and comments, an **editor** edits and makes
+  files, an **admin** also manages people, teams and every file. People invited start as viewers
+  unless the invite gives another seat; an admin changes anyone's seat in Home ▸ Settings ▸
+  **Admin** ▸ People. Accounts made before seats existed are editors. A seat caps everything: a
+  viewer can't edit even a file shared with them for editing.
+- **Teams.** A server holds any number of teams (up to 500). Only admins make, rename and delete
+  them and choose who is in them (Home sidebar ▸ Teams ▸ **+**, then **Members…** on the ⋯ beside the team's name).
+  A team's members edit every file in it (up to their seat). A file's owner or an admin puts it
+  in a team with **Move to** on its menu, and back in its owner's **Drafts** the same way; deleting a
+  team sends its files back to their owners' drafts. Home ▸ **Shared with you** lists the files
+  shared with you by email that aren't in one of your teams.
+- **Inviting people.** An admin opens Home ▸ Settings ▸ **Admin** ▸ Invites, picks the seat and
+  makes an invite (`figcraft-server invite --seat view|edit|admin` on the server's machine does
+  the same): a code that works once, for 7 days, shown once. The server sends no
   email: pass the code and the server's address on yourself. Unused invites can be withdrawn.
 - **Admins** see every file, make or unmake other admins and disable accounts (disabled accounts
   are disconnected at once). An admin can't change their own account, and the last admin stays one.
@@ -410,12 +422,12 @@ password.
   out for a while.
 - **Forgotten passwords.** An admin chooses **Reset password** for the account in **Admin** ▸
   People: a one-time code good for a day, shown once. The account is signed out everywhere
-  (its agent tokens end too) and keeps its files. They choose a new password with Home ▸ Online ▸
+  (its agent tokens end too) and keeps its files. They choose a new password with Home ▸ Shared with you ▸
   **I have a reset code**.
 - **Agents (Claude over MCP).** An agent signs in with a token for agents, never your password:
   `figcraft-cli account login --server wss://figcraft.example.com/` asks for your email and
   password once in the terminal and keeps such a token for `figcraft-cli mcp` (see
-  [docs/mcp.md](mcp.md#signing-in-to-your-teams-server)); **Tokens for agents** in Home ▸ Online
+  [docs/mcp.md](mcp.md#signing-in-to-your-teams-server)); **Tokens for agents** in Home ▸ Settings
   makes one to copy. A token opens your files with at most the access you chose (edit, comment or
   view), may publish and save versions with edit access, can't share, change who opens a file,
   delete or administer, and ends 30 days after it was made (sessions otherwise end after 90 days
@@ -426,7 +438,7 @@ password.
 
 ### The browser
 
-The browser build signs in too (Home ▸ Online): the page keeps your session, never your password,
+The browser build signs in too (Home ▸ Shared with you): the page keeps your session, never your password,
 in its local storage for that server's address, so a reload stays signed in; **Sign out**, or the
 server ending the session, removes it. The session's token travels inside the WebSocket's first
 message, never in an address. Serve the page and the server under the same `wss://` site (see
@@ -449,7 +461,7 @@ A browser build served for one team can ask for a sign-in before anything else. 
   card also makes an account with an admin's invite code (**I have an invite**) and sets a new
   password with a reset code (**Forgot password?**). The server's answer ("wrong email or
   password", a lockout) shows under the fields. Once signed in, the page lands on Home ▸ Recents,
-  as every launch does, and Home ▸ Online lists the team's files; **Sign out**, or the server
+  as every launch does, and Home ▸ Shared with you lists the team's files; **Sign out**, or the server
   ending the session, brings the card back. Without the meta (or without a server) the page works
   as before.
 - In team mode, once signed in, files live on the team's server rather than in the browser tab:
@@ -516,12 +528,14 @@ Build the folder with `figcraft-font-mirror` (about 2.4 GB for the pinned catalo
 
 ### The admin panel
 
-Home ▸ Online ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
+Home ▸ Settings ▸ **Admin** (admins only) has four tabs. **People**: search by name or email; make
 someone an admin, disable them (they are disconnected at once) or reset their password.
 **Invites**: make an invite and copy its code; see the open ones and withdraw them. **Files**:
 every file on the server, to open, share, rename or delete (with its history). **Activity**: the
 latest events of the audit log, newest first, with who and from where. Everyone can change their
-own password from Home ▸ Online ▸ **Change password**; their other sign-ins end.
+own password from Home ▸ Settings ▸ Account; their other sign-ins end. Settings sits at the
+bottom of the Home sidebar, above Preferences; its Server tab holds your team's server address and
+**Join with a code**.
 
 ### The audit log
 

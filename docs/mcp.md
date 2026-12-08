@@ -153,7 +153,7 @@ first (an agent's own opens aren't recorded, so it shows the ones you opened in 
 
 `figcraft-cli account status` checks it; `figcraft-cli account logout` ends it on the server and
 deletes it. `FIGCRAFT_TOKEN` and `FIGCRAFT_SERVER` take the kept token's place when set, for a
-token made in the app (Home ▸ Online ▸ **Tokens for agents**):
+token made in the app (Home ▸ Settings ▸ **Tokens for agents**):
 
 ```sh
 claude mcp add figcraft -e FIGCRAFT_SERVER=wss://figcraft.example.com/ -e FIGCRAFT_TOKEN=… -- figcraft-cli mcp
@@ -547,7 +547,7 @@ returns the starter templates, each `{id, name, description, kind, size}` (`kind
 commands an agent uses (frames with auto layout, components and instances, colour and text styles,
 variables with Light and Dark modes, prototype links), so everything in them is editable; their
 content is synthetic. Building one takes from about 10 ms to about 190 ms. Without `template` the
-command returns `{templates}` (in the app it also shows the home screen's Templates tab).
+command returns `{templates}`.
 `help.gettingStarted {show?}` shows (or with `show: false` closes) the home screen's Getting started
 tips; headless, it only sets the preference.
 

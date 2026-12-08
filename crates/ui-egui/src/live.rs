@@ -905,7 +905,11 @@ fn start_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     let server = app.session.prefs.publish_server.trim().to_string();
     let hosts = app.session.live.can_host();
     if !hosts && server.is_empty() {
-        widgets::label(ui, tr("Online sharing is off: no server is set in Preferences. Here you can join a shared file."), t.text_secondary);
+        widgets::label(
+            ui,
+            tr("Online sharing is off: no server is set in Home ▸ Settings ▸ Server. Here you can join a shared file."),
+            t.text_secondary,
+        );
         widgets::label(ui, tr("Join with a code"), t.text);
         join_row(app, ui, JOIN_WIDTH);
         widgets::label(ui, tr(BROWSER_NOTE), t.text_secondary);
@@ -914,7 +918,11 @@ fn start_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     // Without a server in Preferences only the local network is left.
     let local = hosts && (app.ui.live.local || server.is_empty());
     if server.is_empty() {
-        widgets::label(ui, tr("Sharing on the local network (online sharing is off: no server is set in Preferences)."), t.text_secondary);
+        widgets::label(
+            ui,
+            tr("Sharing on the local network (online sharing is off: no server is set in Home ▸ Settings ▸ Server)."),
+            t.text_secondary,
+        );
     } else if hosts && let Some(i) = widgets::segmented_text(ui, &[tr("Online"), tr("Local network")], usize::from(local)) {
         app.ui.live.local = i == 1;
     }
@@ -1000,7 +1008,7 @@ fn share_advanced(app: &mut FigApp, ui: &mut Ui, t: &Tokens, local: bool, server
         });
         return;
     }
-    widgets::label(ui, tr("Another server, or one that needs its key. The usual server is set in Preferences."), t.text_secondary);
+    widgets::label(ui, tr("Another server, or one that needs its key. The usual server is set in Home ▸ Settings ▸ Server."), t.text_secondary);
     // The server key (a server that needs one; the address in Preferences is without it).
     // It is remembered for the server it was typed for, so it never leaks to another one.
     ui.horizontal(|ui| {

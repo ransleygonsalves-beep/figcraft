@@ -66,7 +66,7 @@ fn the_publish_dialog() {
     let shapes = h.frames(2);
     h.click(text_center(&shapes, "Advanced"));
     let shapes = h.frames(2);
-    assert!(has_text(&shapes, "Another server, or one that needs its key. The usual server is set in Preferences."));
+    assert!(has_text(&shapes, "Another server, or one that needs its key. The usual server is set in Home ▸ Settings ▸ Server."));
     h.click(text_center(&shapes, "Publish to another server…"));
     let shapes = h.frames(2);
     assert!(has_text(

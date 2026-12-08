@@ -217,6 +217,9 @@ struct Meta {
     /// tokens don't count.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     opened_by: BTreeMap<u64, u64>,
+    /// The team it is in (`None`: its owner's draft, or a file from before teams).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team: Option<String>,
 }
 
 impl Meta {

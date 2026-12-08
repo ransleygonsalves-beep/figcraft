@@ -1,16 +1,14 @@
-//! The home screen, drawn headless: the Templates grid (opened by click and by keyboard, searched,
-//! filtered, its empty state, its names for screen readers, thumbnails cached per theme and no
-//! frames once they are in), the first-run row (only without recent files) and the Getting
-//! started card (closed, kept closed, and brought back from the Help menu).
+//! The home screen, drawn headless: its sections (Recents, Drafts, Team), the search, the files of
+//! the team's server split between Drafts and Team, no frames drawn while nothing changes, and the
+//! Getting started card (closed, kept closed, and brought back from the Help menu).
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
 use figcraft_engine::Session;
 use figcraft_engine::online::OnlineFile;
-use figcraft_engine::templates::TEMPLATES;
 use serde_json::json;
 
-use crate::home::{Section, cached_thumbnails};
+use crate::home::Section;
 use crate::layers_drag_tests::Ui;
 use crate::live_tests::{flat, has_text, text_center, texts};
 
@@ -55,134 +53,79 @@ fn press(u: &mut Ui, key: Key) {
     }
 }
 
-fn templates_tab(u: &mut Ui) -> Vec<Shape> {
-    let s = shapes(u);
-    click(u, text_center(&s, "Templates"));
-    assert_eq!(u.app.ui.home_view.section, Section::Templates);
-    settle(u)
-}
-
 #[test]
-fn the_sidebar_has_recents_online_and_templates_and_no_placeholders() {
+fn the_sidebar_has_recents_drafts_and_shared_with_you() {
     let mut u = first_run();
     let s = shapes(&mut u);
-    assert!(has_text(&s, "Recents") && has_text(&s, "Online") && has_text(&s, "Templates"));
-    assert!(!has_text(&s, "Drafts") && !has_text(&s, "Community"));
+    assert!(has_text(&s, "Recents") && has_text(&s, "Drafts") && has_text(&s, "Shared with you"));
+    assert!(!has_text(&s, "Templates") && !has_text(&s, "Online") && !has_text(&s, "Community"));
     u.ctx.enable_accesskit();
     u.frame(vec![]);
     let nodes: Vec<_> = u.frame_output(vec![]).platform_output.accesskit_update.unwrap().nodes.into_iter().map(|(_, n)| n).collect();
     let tab = |label: &str| nodes.iter().find(|n| n.role() == Role::Tab && n.label() == Some(label)).unwrap_or_else(|| panic!("no tab {label}"));
-    assert_eq!((tab("Recents").is_selected(), tab("Online").is_selected(), tab("Templates").is_selected()), (Some(true), Some(false), Some(false)));
-    // In reading order: Recents, Online, Templates.
+    assert_eq!(
+        (tab("Recents").is_selected(), tab("Drafts").is_selected(), tab("Shared with you").is_selected()),
+        (Some(true), Some(false), Some(false))
+    );
+    // In reading order: Recents, Drafts, Shared with you.
     let top = |label: &str| tab(label).bounds().unwrap().y0;
-    assert!(top("Recents") < top("Online") && top("Online") < top("Templates"));
+    assert!(top("Recents") < top("Drafts") && top("Drafts") < top("Shared with you"));
     // Each is clicked into, and `ui.inspect` and `ui.set {homeSection}` name them the same way.
-    for (label, section) in [("Online", Section::Online), ("Templates", Section::Templates), ("Recents", Section::Recents)] {
+    for (label, section) in [("Shared with you", Section::Shared), ("Drafts", Section::Drafts), ("Recents", Section::Recents)] {
         let s = shapes(&mut u);
         click(&mut u, text_center(&s, label));
         assert_eq!(u.app.ui.home_view.section, section);
         let inspect = u.app.inspect();
         assert_eq!(inspect["homeSection"], section.id());
-        assert_eq!(inspect["online"]["open"], section == Section::Online);
+        assert_eq!(inspect["online"]["open"], section == Section::Shared);
         assert_eq!(Section::parse(section.id()), Some(section));
     }
-    assert_eq!(Section::parse("drafts"), None);
-    // The Online section is the online files' own.
-    u.app.ui.home_view.section = Section::Online;
-    let s = settle(&mut u);
-    assert!(has_text(&s, "Online files") && !has_text(&s, "Getting started") && !has_text(&s, "Start from a template"));
+    // Its old names still name it; Templates is gone.
+    assert_eq!((Section::parse("online"), Section::parse("team"), Section::parse("templates")), (Some(Section::Shared), Some(Section::Shared), None));
 }
 
 #[test]
-fn the_templates_grid_shows_every_template_and_a_click_opens_a_new_document() {
+fn recents_has_no_join_with_a_code_and_no_templates() {
     let mut u = first_run();
-    let s = templates_tab(&mut u);
-    for t in TEMPLATES {
-        assert!(has_text(&s, t.name), "{}", t.name);
-    }
-    assert!(has_text(&s, "Apps · 390 × 844"), "the kind and size tag");
-    assert_eq!(cached_thumbnails(&u.ctx, false).len(), TEMPLATES.len(), "every card has its picture");
-    click(&mut u, text_center(&s, "Dashboard"));
-    assert_eq!(u.app.session.docs.len(), 1);
-    let ds = u.app.session.ds().unwrap();
-    assert_eq!(ds.doc.name, "Dashboard");
-    assert!(ds.path.is_none() && !ds.is_dirty(), "a new, untitled-on-disk document");
-    assert!(!u.app.ui.home, "and the editor shows it");
-    // Again: another document, the first untouched.
-    let before = u.app.session.docs[0].doc.clone();
-    u.app.ui.home = true;
     let s = settle(&mut u);
-    // (Its tag: the name is also on the open document's tab now.)
-    click(&mut u, text_center(&s, "Apps · 1440 × 960"));
-    assert_eq!(u.app.session.docs.len(), 2);
-    assert!(std::sync::Arc::ptr_eq(&u.app.session.docs[0].doc, &before));
+    assert!(has_text(&s, "New design file") && has_text(&s, "Open file") && has_text(&s, "Recent files"));
+    assert!(!has_text(&s, "Join with a code") && !has_text(&s, "Start from a template"));
 }
 
+/// The files of the team's server: yours shared with no one under Drafts, the shared ones (yours or
+/// others') under Team, and every one you opened under Recents beside the files on this computer.
 #[test]
-fn cards_are_reached_with_tab_named_for_screen_readers_and_opened_with_enter() {
+fn drafts_are_your_unshared_files_and_team_the_shared_ones() {
     let mut u = first_run();
-    templates_tab(&mut u);
-    u.ctx.enable_accesskit();
-    u.frame(vec![]);
-    let nodes: Vec<_> = u.frame_output(vec![]).platform_output.accesskit_update.unwrap().nodes.into_iter().map(|(_, n)| n).collect();
-    for t in TEMPLATES {
-        let name = format!("{}: {}", t.name, t.description);
-        assert!(nodes.iter().any(|n| n.role() == Role::Button && n.label() == Some(name.as_str())), "no button named {name:?}");
-    }
-    assert!(nodes.iter().any(|n| n.label() == Some("Search templates")));
-    // Tab walks the controls; the first card it reaches opens with Enter.
-    let mut reached = false;
-    for _ in 0..40 {
-        press(&mut u, Key::Tab);
-        if crate::a11y::focused_name(&u.ctx).starts_with("Mobile app: ") {
-            reached = true;
-            break;
-        }
-    }
-    assert!(reached, "Tab never reached the first card");
-    press(&mut u, Key::Enter);
-    u.frame(vec![]);
-    assert_eq!(u.app.session.doc().unwrap().name, "Mobile app");
-    assert!(!u.app.ui.home);
-}
-
-#[test]
-fn search_and_kind_filter_the_grid_and_nothing_found_offers_a_way_back() {
-    let mut u = first_run();
-    templates_tab(&mut u);
-    u.app.ui.home_view.query = "icon".into();
+    u.app.session.prefs.getting_started_dismissed = true;
+    u.app.session.prefs.recent_files = vec!["/tmp/ridgeline.figcraft".into()];
+    // Not signed in (and no team's server chosen): Drafts says what to do.
+    u.app.session.prefs.publish_server.clear();
+    u.app.ui.home_view.section = Section::Drafts;
     let s = settle(&mut u);
-    assert!(has_text(&s, "Icon set starter") && !has_text(&s, "Dashboard"));
-    // Descriptions and kinds match too, whatever the case.
-    u.app.ui.home_view.query = "  PROTOTYPE ".into();
+    assert!(has_text(&s, "Choose your team's server in Settings, under Server, then sign in here."));
+    let server = "wss://team.example/";
+    crate::accounts::test_signed_in(
+        &mut u.app,
+        server,
+        vec![
+            json!({"file": "a", "name": "Moodboard", "access": "edit", "owner": true, "updated": 1, "shared": false}),
+            json!({"file": "b", "name": "Brand kit", "access": "edit", "owner": true, "updated": 2, "shared": true}),
+            json!({"file": "c", "name": "Checkout flow", "access": "comment", "owner": false, "updated": 3, "shared": true}),
+        ],
+    );
     let s = settle(&mut u);
-    assert!(has_text(&s, "Mobile app") && !has_text(&s, "Landing page"));
-    u.app.ui.home_view.query.clear();
+    assert!(has_text(&s, "Moodboard") && !has_text(&s, "Brand kit") && !has_text(&s, "Checkout flow"), "Drafts: yours, shared with no one");
+    u.app.ui.home_view.section = Section::Shared;
     let s = settle(&mut u);
-    click(&mut u, text_center(&s, "Websites"));
+    assert!(!has_text(&s, "Moodboard") && has_text(&s, "Brand kit") && has_text(&s, "Checkout flow"), "Team: the shared ones");
+    // In team mode (the team's own page), Recents shows the files you opened there beside the files
+    // on this computer.
+    u.app.ui.sign_in.team = Some(crate::sign_in::Team { server: server.into(), brand_name: None, logo_url: None });
+    u.app.ui.home_view.section = Section::Recents;
+    u.app.ui.account.recent = Some(vec![json!({"file": "a", "name": "Moodboard", "access": "edit", "owner": true, "updated": 1, "opened": 5})]);
     let s = settle(&mut u);
-    assert!(has_text(&s, "Landing page") && !has_text(&s, "Mobile app") && !has_text(&s, "Icon set starter"));
-    u.app.ui.home_view.query = "zzz".into();
-    let s = settle(&mut u);
-    assert!(has_text(&s, "No templates match your search"));
-    assert!(TEMPLATES.iter().all(|t| !has_text(&s, t.name)));
-    click(&mut u, text_center(&s, "Show all templates"));
-    let s = settle(&mut u);
-    assert!(u.app.ui.home_view.query.is_empty() && u.app.ui.home_view.kind.is_none());
-    assert!(TEMPLATES.iter().all(|t| has_text(&s, t.name)));
-}
-
-#[test]
-fn typing_in_the_search_field_filters() {
-    let mut u = first_run();
-    let s = templates_tab(&mut u);
-    let field = text_center(&s, "Search templates");
-    click(&mut u, field);
-    u.frame(vec![Event::Text("slides".into())]);
-    let s = settle(&mut u);
-    assert_eq!(u.app.ui.home_view.query, "slides");
-    assert!(has_text(&s, "Presentation slides") && !has_text(&s, "Dashboard"));
-    assert!(u.app.session.docs.is_empty(), "typing opens nothing");
+    assert!(has_text(&s, "Moodboard") && has_text(&s, "ridgeline"), "Recents: team files and files on this computer together");
 }
 
 #[test]
@@ -211,7 +154,7 @@ fn home_search_finds_known_files_and_opens_an_existing_tab() {
 
     u.app.ui.home_view.file_query = "nothing matches".into();
     let s = shapes(&mut u);
-    assert!(has_text(&s, "No files or templates match your search"));
+    assert!(has_text(&s, "No files match your search"));
     assert!(!has_text(&s, "Trail Live") && !has_text(&s, "South Trail"));
     assert!(!texts(&s).iter().any(|(name, pos, _)| name == "North Trail" && pos.y > 90.0));
 
@@ -256,7 +199,7 @@ fn home_search_field_filters_as_typed_and_a_section_click_clears_it() {
     let mut u = first_run();
     u.app.session.prefs.recent_files = vec!["C:/designs/Glacier.figcraft".into(), "C:/designs/Forest.figcraft".into()];
     let s = shapes(&mut u);
-    click(&mut u, text_center(&s, "Search files and templates"));
+    click(&mut u, text_center(&s, "Search files"));
     u.frame(vec![Event::Text("glacier".into())]);
     let s = settle(&mut u);
     assert_eq!(u.app.ui.home_view.file_query, "glacier");
@@ -266,7 +209,7 @@ fn home_search_field_filters_as_typed_and_a_section_click_clears_it() {
     let s = shapes(&mut u);
     assert!(has_text(&s, "Forest"));
     // Escape in the field clears the search too.
-    click(&mut u, text_center(&s, "Search files and templates"));
+    click(&mut u, text_center(&s, "Search files"));
     u.frame(vec![Event::Text("forest".into())]);
     assert_eq!(u.app.ui.home_view.file_query, "forest");
     u.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
@@ -317,76 +260,15 @@ fn a_search_keeps_the_other_recent_files_pictures_and_the_selection() {
 }
 
 #[test]
-fn home_search_includes_templates_and_opens_a_matching_card() {
-    let mut u = first_run();
-    u.app.ui.home_view.file_query = "MOBILE".into();
-    let s = settle(&mut u);
-    assert!(has_text(&s, "Templates") && has_text(&s, "Mobile app"));
-    assert!(!has_text(&s, "Dashboard"));
-    click(&mut u, text_center(&s, "Mobile app"));
-    assert_eq!(u.app.session.doc().unwrap().name, "Mobile app");
-    assert!(!u.app.ui.home);
-}
-
-#[test]
-fn empty_home_search_can_browse_all_templates() {
-    let mut u = first_run();
-    u.app.ui.home_view.file_query = "no such design".into();
-    let s = shapes(&mut u);
-    assert!(has_text(&s, "No files or templates match your search"));
-    click(&mut u, text_center(&s, "Show all templates"));
-    assert!(u.app.ui.home_view.file_query.is_empty());
-    assert_eq!(u.app.ui.home_view.section, Section::Templates);
-    assert!(has_text(&settle(&mut u), "Dashboard"));
-}
-
-#[test]
-fn thumbnails_are_cached_per_theme() {
-    let mut u = first_run();
-    templates_tab(&mut u);
-    assert_eq!(cached_thumbnails(&u.ctx, false).len(), TEMPLATES.len());
-    assert!(cached_thumbnails(&u.ctx, true).is_empty());
-    u.app.session.prefs.theme = "dark".into();
-    settle(&mut u);
-    assert_eq!(cached_thumbnails(&u.ctx, true).len(), TEMPLATES.len(), "the dark theme's pictures");
-    assert_eq!(cached_thumbnails(&u.ctx, false).len(), TEMPLATES.len(), "the light ones are kept");
-}
-
-#[test]
-fn the_home_screen_draws_no_frames_once_its_thumbnails_are_in() {
+fn the_home_screen_draws_no_frames_while_nothing_changes() {
     let (mut h, _) = crate::live_tests::Harness::new();
     h.app.ui.home = true;
-    for tab in [Section::Templates, Section::Online, Section::Recents] {
+    for tab in [Section::Drafts, Section::Shared, Section::Recents] {
         h.app.ui.home_view.section = tab;
         h.frames(60);
         let (_, delay) = h.frame(vec![]);
         assert!(delay >= std::time::Duration::from_secs(1), "{tab:?} asks for a frame in {delay:?}: {:?}", h.ctx.repaint_causes());
     }
-    assert_eq!(cached_thumbnails(&h.ctx, false).len(), TEMPLATES.len());
-}
-
-#[test]
-fn a_first_run_offers_templates_on_recents_and_recent_files_replace_them() {
-    let mut u = first_run();
-    let s = settle(&mut u);
-    assert!(has_text(&s, "Start from a template"));
-    let offered = TEMPLATES.iter().filter(|t| has_text(&s, t.name)).count();
-    assert_eq!(offered, 4);
-    assert!(!has_text(&s, "Recent files") && !has_text(&s, "Open files"));
-    click(&mut u, text_center(&s, "See all templates"));
-    assert_eq!(u.app.ui.home_view.section, Section::Templates);
-    // From the row: a click opens it.
-    u.app.ui.home_view.section = Section::Recents;
-    let s = settle(&mut u);
-    click(&mut u, text_center(&s, "Landing page"));
-    assert_eq!(u.app.session.doc().unwrap().name, "Landing page");
-    // With a recent file, the list shows in the row's place.
-    u.app.ui.home = true;
-    u.app.session.prefs.recent_files = vec!["/tmp/ridgeline.figcraft".into()];
-    let s = settle(&mut u);
-    assert!(has_text(&s, "Recent files") && has_text(&s, "ridgeline"));
-    assert!(!has_text(&s, "Start from a template") && !has_text(&s, "See all templates"));
-    assert!(has_text(&s, "Open files"), "the document opened from the template is listed");
 }
 
 #[test]
@@ -446,27 +328,17 @@ fn the_getting_started_card_closes_stays_closed_and_comes_back_from_help() {
     assert!(u.app.session.prefs.getting_started_dismissed);
     let s = settle(&mut u);
     assert!(!has_text(&s, "Getting started") && !has_text(&s, "Draw a frame"));
-    assert!(has_text(&s, "Start from a template"), "the rest of the screen stays");
+    assert!(has_text(&s, "Open file"), "the rest of the screen stays");
     // The preference is kept with the others, so it stays closed next time.
     let kept: figcraft_engine::Prefs = serde_json::from_value(serde_json::to_value(&u.app.session.prefs).unwrap()).unwrap();
     assert!(kept.getting_started_dismissed);
     // Help ▸ Getting started: back on the home screen, from wherever.
     u.app.run("file.new", json!({}));
     u.app.ui.home = false;
-    u.app.ui.home_view.section = Section::Templates;
+    u.app.ui.home_view.section = Section::Shared;
     crate::menus::invoke(&mut u.app, "help.gettingStarted");
     assert!(u.app.ui.home && u.app.ui.home_view.section == Section::Recents && !u.app.session.prefs.getting_started_dismissed);
     assert!(has_text(&settle(&mut u), "Getting started"));
-}
-
-#[test]
-fn the_file_menu_item_shows_the_templates() {
-    let mut u = Ui::new(Session::new());
-    u.app.ui.home = false;
-    crate::menus::invoke(&mut u.app, "file.newFromTemplate");
-    assert!(u.app.ui.home && u.app.ui.home_view.section == Section::Templates);
-    assert_eq!(u.app.session.docs.len(), 1, "nothing opens until one is chosen");
-    assert!(has_text(&settle(&mut u), "Wireframe kit"));
 }
 
 #[test]
@@ -481,7 +353,7 @@ fn tab_walks_the_sidebar_in_order_before_a_sections_controls() {
         }
     }
     let at = |name: &str| names.iter().position(|n| n == name).unwrap_or_else(|| panic!("Tab never reached {name:?}: {names:?}"));
-    assert!(at("Recents") < at("Online") && at("Online") < at("Templates") && at("Templates") < at("Open file"), "{names:?}");
+    assert!(at("Recents") < at("Drafts") && at("Drafts") < at("Shared with you") && at("Shared with you") < at("Open file"), "{names:?}");
 }
 
 /// A temporary directory of its own for a test's files, removed with them when dropped.
@@ -948,4 +820,137 @@ fn home_screen_preferences_shortcut_and_sidebar_access() {
     let s = shapes(&mut u);
     click(&mut u, text_center(&s, "Preferences"));
     assert!(!u.app.ui.preferences, "Clicking Preferences in sidebar again should close it");
+}
+
+/// Settings holds the account's tools (the Team page keeps one account line and its files), and
+/// only an admin gets the Admin tab.
+#[test]
+fn settings_holds_the_account_tools_and_admin_only_for_admins() {
+    let mut u = first_run();
+    crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", vec![]);
+    u.app.ui.home_view.section = Section::Shared;
+    let s = settle(&mut u);
+    assert!(has_text(&s, "Ada on team.example"));
+    assert!(!has_text(&s, "Join with a code") && !has_text(&s, "Change password") && !has_text(&s, "Sign out"));
+    u.app.ui.home_view.section = Section::Settings;
+    let s = settle(&mut u);
+    assert!(has_text(&s, "Change password") && has_text(&s, "Sign out") && has_text(&s, "Tokens for agents"));
+    assert!(!has_text(&s, "Admin"), "a member has no Admin tab");
+    u.app.session.prefs.accounts[0].admin = true;
+    assert!(has_text(&settle(&mut u), "Admin"));
+}
+
+/// Every file card has a ⋯ button with its menu: Share… for a team file, and Rename… and Delete…
+/// only for a file you own (or as an admin), as the server allows.
+#[test]
+fn a_team_files_menu_button_offers_rename_and_delete_only_to_its_owner() {
+    let mut u = first_run();
+    crate::accounts::test_signed_in(
+        &mut u.app,
+        "wss://team.example/",
+        vec![
+            json!({"file": "b", "name": "Brand kit", "access": "edit", "owner": true, "updated": 2, "shared": true}),
+            json!({"file": "c", "name": "Checkout flow", "access": "edit", "owner": false, "updated": 3, "shared": true}),
+        ],
+    );
+    u.app.ui.home_view.section = Section::Shared;
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    let mut menu_of = |name: &str| {
+        u.frame(vec![]);
+        let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+        let label = format!("Actions for {name}");
+        let b = nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(label.as_str())).and_then(|n| n.bounds()).expect("a menu button");
+        click(&mut u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        let s = shapes(&mut u);
+        press(&mut u, Key::Escape);
+        s
+    };
+    let mine = menu_of("Brand kit");
+    assert!(has_text(&mine, "Share…") && has_text(&mine, "Rename…") && has_text(&mine, "Delete…"));
+    let theirs = menu_of("Checkout flow");
+    assert!(has_text(&theirs, "Share…") && !has_text(&theirs, "Rename…") && !has_text(&theirs, "Delete…"));
+}
+
+/// With teams, each file of the team's server shows in one place: your drafts (yours, in no team),
+/// its team's page, or Shared with you (someone else's, outside your teams). A file you manage
+/// offers Move to, unless your seat is a viewer's; only admins are offered New team.
+#[test]
+fn teams_split_drafts_team_pages_and_shared_with_you() {
+    use crate::accounts::Seat;
+    let mut u = first_run();
+    let file = |id: &str, name: &str, owner: bool| json!({"file": id, "name": name, "access": "edit", "owner": owner, "updated": 2, "shared": true});
+    crate::accounts::test_signed_in(
+        &mut u.app,
+        "wss://team.example/",
+        vec![file("d", "Draft of mine", true), file("t", "Team file", false), file("o", "Their file", false)],
+    );
+    let team = json!({"id": "t1", "name": "Design", "members": 2, "member": true, "files": ["t"]});
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team.clone()]);
+    let seen = |u: &mut Ui, section: Section| {
+        u.app.ui.home_view.section = section;
+        u.app.ui.home_view.team = Some("t1".into());
+        let s = settle(u);
+        ["Draft of mine", "Team file", "Their file"].map(|name| has_text(&s, name))
+    };
+    assert_eq!(seen(&mut u, Section::Drafts), [true, false, false]);
+    assert_eq!(seen(&mut u, Section::TeamPage), [false, true, false]);
+    assert_eq!(seen(&mut u, Section::Shared), [false, false, true]);
+    let s = shapes(&mut u);
+    assert!(has_text(&s, "Teams") && has_text(&s, "Design"), "the sidebar lists your team");
+
+    u.app.ui.home_view.section = Section::Drafts;
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    let look = |u: &mut Ui| {
+        u.frame(vec![]);
+        let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+        let labels: Vec<String> = nodes.iter().filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+        let b =
+            nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Actions for Draft of mine")).and_then(|n| n.bounds()).expect("a menu button");
+        click(u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        let menu = shapes(u);
+        press(u, Key::Escape);
+        (has_text(&menu, "Move to"), labels.iter().any(|l| l == "New team"))
+    };
+    assert_eq!(look(&mut u), (true, false), "an editor moves their file; only admins make teams");
+    crate::accounts::test_org(&mut u.app, Seat::View, vec![team]);
+    assert!(!look(&mut u).0, "a viewer moves nothing");
+}
+
+/// A team's ⋯ menu opens its Members window for everyone (Rename and Delete only for admins). The
+/// window shows each member's seat as text: seats are changed in one place, Settings ▸ Admin ▸
+/// People, which its Change seats… button opens for an admin.
+#[test]
+fn a_teams_menu_opens_its_members_and_seats_change_only_in_settings() {
+    use crate::accounts::Seat;
+    let mut u = first_run();
+    crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", Vec::new());
+    let team = json!({"id": "t1", "name": "Design", "members": 1, "member": true, "files": []});
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team]);
+    u.app.ui.home_view.section = Section::TeamPage;
+    u.app.ui.home_view.team = Some("t1".into());
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    u.frame(vec![]);
+    let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+    let b = nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Actions for Design")).and_then(|n| n.bounds()).expect("the team's menu button");
+    click(&mut u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+    let menu = shapes(&mut u);
+    assert!(has_text(&menu, "Members…") && !has_text(&menu, "Rename team…"), "a member sees who is in the team");
+    click(&mut u, text_center(&menu, "Members…"));
+    assert_eq!(u.app.ui.home_view.team_page.members.as_ref().map(|(id, _)| id.as_str()), Some("t1"));
+
+    let dee = json!({"id": 3, "email": "dee@example.com", "name": "Dee", "seat": "view", "disabled": false});
+    u.app.ui.account.team_members = Some(("t1".into(), Some(vec![dee])));
+    u.app.session.prefs.accounts[0].admin = true;
+    u.frame(vec![]);
+    let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+    assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Seat of Dee")), "no seat dropdown here");
+    let s = shapes(&mut u);
+    assert!(has_text(&s, "Members of Design") && has_text(&s, "Dee") && has_text(&s, "Viewer"));
+    click(&mut u, text_center(&s, "Change seats…"));
+    let view = &u.app.ui.home_view;
+    assert_eq!((view.section, view.settings.tab), (Section::Settings, crate::settings::Tab::Admin));
+    assert!(view.team_page.members.is_none(), "the window closed");
 }

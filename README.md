@@ -89,7 +89,7 @@
 >
 > **Set up your team:** run `figcraft-server` where everyone can reach it ([deploying](docs/server.md#deploy-on-a-linux-server),
 > [TLS](docs/server.md#behind-a-reverse-proxy-tls)), then `figcraft-server invite --admin` and, in
-> the app, Home ▸ Online ▸ **I have an invite**. Invite your designers from **Admin**
+> the app, Home ▸ Shared with you ▸ **I have an invite**. Invite your designers from Settings ▸ **Admin**
 > and send them the code with the server's address.
 >
 > **Branches:** `designer` is what ships, `combined` brings the features together, and each
@@ -314,7 +314,7 @@ git clone https://github.com/storytold/craft-fonts ../craft-fonts
 
 If you clone it after a first build, run `cargo clean -p figcraft-text` once so the next build embeds the fonts.
 
-**Start from a template.** The home screen's Templates tab has eight starter files (a mobile app, a landing page, a dashboard, a design system starter, a wireframe kit, social post sizes, presentation slides and an icon set starter), also under File ▸ New from template…. They are built in code from original, synthetic content, so scripts and agents can open them too: `file.newFromTemplate {template}` ([`docs/mcp.md`](docs/mcp.md#starter-templates)).
+**Starter templates.** Eight starter files (a mobile app, a landing page, a dashboard, a design system starter, a wireframe kit, social post sizes, presentation slides and an icon set starter) are built in code from original, synthetic content for scripts and agents: `file.newFromTemplate {template}` ([`docs/mcp.md`](docs/mcp.md#starter-templates)). In this fork the home screen doesn't show them.
 
 For the web build, install [trunk](https://trunkrs.dev/) and run `cargo xtask wasm`.
 

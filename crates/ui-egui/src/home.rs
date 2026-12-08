@@ -1,12 +1,11 @@
-//! The home screen: Recents (new file, open, join with a code, the Getting started tips, open and
-//! recent files ([`crate::home_recents`]), and templates to start from on a first run), Online (your online files:
-//! [`crate::online`]) and Templates (the starter templates as cards with thumbnails rendered from
-//! the documents themselves, searched and filtered by kind).
-
-use std::collections::BTreeMap;
+//! The home screen, as a design tool's file browser has it: Recents (new file, open, the Getting
+//! started tips, the open files, then every file you opened, on this computer or on your team's
+//! server, as cards or a table: [`crate::home_recents`]), Drafts (your files on the team's server
+//! shared with no one) and Team (the files shared among the team, and what you published from
+//! this computer: [`crate::online`]). Settings, at the bottom of the sidebar, holds your account,
+//! the admin's tools and your team's server ([`crate::settings`]).
 
 use egui::{Align2, Color32, CornerRadius, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use figcraft_engine::templates::{Kind, TEMPLATES, Template};
 use serde_json::json;
 
 use crate::FigApp;
@@ -18,36 +17,48 @@ use crate::widgets;
 pub mod accounts;
 pub mod home_recents;
 pub mod online;
+pub mod settings;
 pub mod sign_in;
+pub mod teams;
 
 /// The section the home screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
     Recents,
-    Online,
-    Templates,
+    Drafts,
+    /// The files shared with you that aren't in a team of yours (and, outside team mode, what you
+    /// published from this computer).
+    Shared,
+    /// A team's page: [`Home::team`] says which.
+    TeamPage,
+    /// Kept at the bottom of the sidebar, above Preferences.
+    Settings,
 }
 
 impl Section {
     /// The sidebar, top to bottom.
     const ALL: [(Section, Icon, &str); 3] = [
-        (Section::Recents, Icon::Home, tr_noop("Recents")),
-        (Section::Online, Icon::Online, tr_noop("Online")),
-        (Section::Templates, Icon::Assets, tr_noop("Templates")),
+        (Section::Recents, Icon::Clock, tr_noop("Recents")),
+        (Section::Drafts, Icon::Page, tr_noop("Drafts")),
+        (Section::Shared, Icon::Online, tr_noop("Shared with you")),
     ];
 
     /// The id `ui.set {homeSection}` and `ui.inspect` use.
     pub fn id(self) -> &'static str {
         match self {
             Section::Recents => "recents",
-            Section::Online => "online",
-            Section::Templates => "templates",
+            Section::Drafts => "drafts",
+            Section::Shared => "shared",
+            Section::TeamPage => "teamPage",
+            Section::Settings => "settings",
         }
     }
 
+    /// `online` and `team`, its ids before it was renamed, still name Shared with you.
     pub fn parse(id: &str) -> Option<Section> {
-        Section::ALL.into_iter().map(|(section, ..)| section).find(|section| section.id() == id)
+        let id = if matches!(id, "online" | "team") { "shared" } else { id };
+        Section::ALL.into_iter().map(|(section, ..)| section).chain([Section::TeamPage, Section::Settings]).find(|section| section.id() == id)
     }
 }
 
@@ -55,22 +66,20 @@ impl Section {
 #[derive(Default)]
 pub struct Home {
     pub section: Section,
-    /// Searches known files and starter templates together from the home sidebar.
+    /// Searches the files the home screen knows from its sidebar.
     pub file_query: String,
-    /// The Templates search text and kind filter.
-    pub query: String,
-    pub kind: Option<Kind>,
     /// The recent files: what is known about each, and the selection.
     pub recents: crate::home_recents::Recents,
+    pub settings: settings::SettingsUi,
+    /// The team whose page shows ([`Section::TeamPage`]): its id.
+    pub team: Option<String>,
+    pub team_page: teams::PageUi,
 }
 
 const SIDEBAR: f32 = 240.0;
+/// The Getting started card is as wide as three of these and the gaps between them.
 const CARD_W: f32 = 248.0;
-const THUMB_H: f32 = 148.0;
-const CARD_H: f32 = THUMB_H + 86.0;
 const GAP: f32 = 20.0;
-/// Templates offered on a first run.
-const FIRST_RUN: usize = 4;
 
 /// The Getting started tips: (title, what to do, the command whose shortcut shows).
 const TIPS: [(&str, &str, &str); 6] = [
@@ -149,10 +158,16 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         let left = Rect::from_min_size(rect.min, vec2(SIDEBAR, rect.height()));
         ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, t.border));
         sidebar(app, ui, &t, left);
-        if app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == Section::Online {
-            // Your online files lay themselves out in the area (and scroll their own list).
+        crate::accounts::windows(app, ui.ctx(), &t);
+        let paged = matches!(app.ui.home_view.section, Section::Shared | Section::TeamPage | Section::Settings);
+        if app.ui.home_view.file_query.trim().is_empty() && paged {
+            // The Team and Settings pages lay themselves out in the area (and scroll on their own).
             let area = Rect::from_min_max(pos2(left.max.x + 40.0, rect.min.y + 24.0), rect.max - vec2(40.0, 24.0));
-            crate::online::section(app, ui, area, &t);
+            match app.ui.home_view.section {
+                Section::Shared => crate::online::section(app, ui, area, &t),
+                Section::TeamPage => teams::page(app, ui, area, &t),
+                _ => settings::page(app, ui, area, &t),
+            }
             opened_join(app);
             return;
         }
@@ -163,9 +178,13 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
                     if app.ui.home_view.file_query.trim().is_empty() {
                         match app.ui.home_view.section {
-                            Section::Templates => templates(app, ui, &t),
+                            Section::Drafts => drafts(app, ui, &t),
                             _ => recents(app, ui, &t),
                         }
+                        if let Some(session) = app.ui.live.home_join {
+                            crate::live::join_status(app, ui, &t, session);
+                        }
+                        opened_join(app);
                     } else {
                         search_results(app, ui, &t);
                         opened_join(app);
@@ -192,8 +211,8 @@ fn dropped(app: &mut FigApp, ctx: &egui::Context) {
     }
 }
 
-/// Draw the Home sidebar: app icon and wordmark, file/template search (Escape clears it), section
-/// tabs (choosing one clears the file query) and Preferences at the bottom.
+/// Draw the Home sidebar: app icon and wordmark, file search (Escape clears it), section
+/// tabs (choosing one clears the file query), and Settings and Preferences at the bottom.
 fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     let mut y = left.min.y + 20.0;
     crate::theme::paint_app_icon(ui, Rect::from_min_size(pos2(left.min.x + 12.0, y - 4.0), vec2(32.0, 32.0)));
@@ -201,39 +220,23 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     y += 52.0;
     let search = Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, widgets::FIELD_H));
     ui.scope_builder(egui::UiBuilder::new().max_rect(search), |ui| {
-        let response = widgets::text_input(
-            ui,
-            Id::unique("home_file_search"),
-            &mut app.ui.home_view.file_query,
-            search.width(),
-            tr("Search files and templates"),
-        );
-        a11y::text(&response, tr("Search files and templates"), &app.ui.home_view.file_query);
+        let response = widgets::text_input(ui, Id::unique("home_file_search"), &mut app.ui.home_view.file_query, search.width(), tr("Search files"));
+        a11y::text(&response, tr("Search files"), &app.ui.home_view.file_query);
         if (response.has_focus() || response.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.ui.home_view.file_query.clear();
         }
     });
     y += widgets::FIELD_H + 12.0;
     for (section, icon, label) in Section::ALL {
-        let r = Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, 32.0));
-        let resp = ui.interact(r, ui.scope_id().with(("home_section", label)), Sense::click());
-        let current = app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == section;
-        a11y::tab(&resp, tr(label), current);
-        if current || resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(5), if current { t.selected_row } else { t.hover });
-        }
-        focus_ring(ui, t, r, &resp, 5);
-        icons::paint(ui.painter(), Rect::from_min_size(pos2(r.min.x + 10.0, r.center().y - 8.0), vec2(16.0, 16.0)), icon, t.icon);
-        ui.painter().text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), regular(12.0), t.text);
-        if resp.clicked() {
-            app.ui.home_view.section = section;
-            app.ui.home_view.file_query.clear();
-        }
+        section_tab(app, ui, t, Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, 32.0)), (section, icon, label));
         y += 34.0;
     }
-    let pref_y = (left.max.y - 44.0).max(y + 12.0);
-    if pref_y > y + 12.0 {
-        ui.painter().line_segment([pos2(left.min.x + 12.0, pref_y - 6.0), pos2(left.max.x - 12.0, pref_y - 6.0)], Stroke::new(1.0, t.border));
+    let pref_y = (left.max.y - 44.0).max(y + 46.0);
+    teams::sidebar(app, ui, t, Rect::from_min_max(pos2(left.min.x + 8.0, y + 8.0), pos2(left.max.x - 8.0, pref_y - 48.0)));
+    let settings = Rect::from_min_size(pos2(left.min.x + 8.0, pref_y - 34.0), vec2(SIDEBAR - 16.0, 32.0));
+    section_tab(app, ui, t, settings, (Section::Settings, Icon::Settings, tr_noop("Settings")));
+    if pref_y - 34.0 > y + 12.0 {
+        ui.painter().line_segment([pos2(left.min.x + 12.0, pref_y - 40.0), pos2(left.max.x - 12.0, pref_y - 40.0)], Stroke::new(1.0, t.border));
     }
     let r = Rect::from_min_size(pos2(left.min.x + 8.0, pref_y), vec2(SIDEBAR - 16.0, 32.0));
     let mut resp = ui.interact(r, ui.scope_id().with("home_preferences"), Sense::click());
@@ -253,11 +256,28 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     }
 }
 
+/// A sidebar tab in `r` for `section`: chosen, it shows (and the file query clears).
+fn section_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, r: Rect, (section, icon, label): (Section, Icon, &str)) {
+    let resp = ui.interact(r, ui.scope_id().with(("home_section", label)), Sense::click());
+    let current = app.ui.home_view.file_query.trim().is_empty() && app.ui.home_view.section == section;
+    a11y::tab(&resp, tr(label), current);
+    if current || resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(5), if current { t.selected_row } else { t.hover });
+    }
+    focus_ring(ui, t, r, &resp, 5);
+    icons::paint(ui.painter(), Rect::from_min_size(pos2(r.min.x + 10.0, r.center().y - 8.0), vec2(16.0, 16.0)), icon, t.icon);
+    ui.painter().text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), regular(12.0), t.text);
+    if resp.clicked() {
+        app.ui.home_view.section = section;
+        app.ui.home_view.file_query.clear();
+    }
+}
+
 fn file_matches(name: &str, location: &str, query: &str) -> bool {
     name.to_lowercase().contains(query) || location.to_lowercase().contains(query)
 }
 
-/// One search over known files and starter templates. It never sends a query or owner token to a
+/// One search over the files the home screen knows. It never sends a query or owner token to a
 /// server; online files are opened through their existing owner-token command only on click.
 fn search_results(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, t, tr("Search results"));
@@ -286,20 +306,13 @@ fn search_results(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
             }
         }
     }
-    let templates: Vec<&Template> = TEMPLATES.iter().filter(|template| matches(template, &query, None)).collect();
-    if !templates.is_empty() {
-        subheading(ui, t, tr("Templates"));
-        template_grid(app, ui, t, &templates);
-    }
-    if count == 0 && templates.is_empty() {
-        ui.label(egui::RichText::new(tr("No files or templates match your search")).font(semibold(13.0)).color(t.text));
+    // The files on your team's server the home screen already has (no query goes to the server).
+    let team: Vec<_> = crate::accounts::known_files(app).into_iter().filter(|f| f.name.to_lowercase().contains(&query)).collect();
+    count += crate::home_recents::show(app, ui, t, tr("On your team's server"), team, "");
+    if count == 0 {
+        ui.label(egui::RichText::new(tr("No files match your search")).font(semibold(13.0)).color(t.text));
         ui.add_space(6.0);
-        widgets::label(ui, tr("Try another search, or browse templates."), t.text_secondary);
-        ui.add_space(16.0);
-        if widgets::button(ui, tr("Show all templates"), false, true).clicked() {
-            app.ui.home_view.file_query.clear();
-            app.ui.home_view.section = Section::Templates;
-        }
+        widgets::label(ui, tr("Try another search."), t.text_secondary);
     }
     if let Some(file) = open_online {
         crate::online::open(app, &file);
@@ -307,7 +320,7 @@ fn search_results(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
 }
 
 /// A ring around a card or row that has the keyboard.
-fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, resp: &Response, radius: u8) {
+pub(super) fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, resp: &Response, radius: u8) {
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, CornerRadius::same(radius), Stroke::new(2.0, t.focus), StrokeKind::Outside);
     }
@@ -352,6 +365,22 @@ fn action_card(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, sub: &str) -> b
 
 fn recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, t, tr("Recents"));
+    new_and_open(app, ui, t);
+    if !app.session.prefs.getting_started_dismissed {
+        ui.add_space(28.0);
+        getting_started(app, ui, t);
+    }
+    open_files(app, ui, t, "");
+    // Every file you opened lately: on this computer, and on your team's server (drafts and the
+    // team's files alike).
+    let ctx = ui.ctx().clone();
+    let mut files = crate::home_recents::local(app, &ctx, crate::home_recents::SHOWN);
+    files.extend(crate::accounts::recent_files(app, &ctx));
+    crate::home_recents::show(app, ui, t, tr("Recent files"), files, tr("The files you open, here or on your team's server, show here."));
+}
+
+/// New design file, New board and Open file.
+fn new_and_open(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     let (mut new_file, mut new_board, mut open) = (false, false, false);
     ui.horizontal_wrapped(|ui| {
         new_file = action_card(ui, t, Icon::PenNib, tr("New design file"), tr("Start from a blank canvas"));
@@ -359,39 +388,40 @@ fn recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         open = action_card(ui, t, Icon::Page, tr("Open file"), tr("Open .figcraft, .svg or images"));
     });
     if new_file || new_board {
-        // In team mode the new file goes to the team's server.
+        // In team mode the new file goes to the team's server, as a draft of yours.
         crate::team::new_file(app, new_board);
         app.ui.home = false;
     }
     if open {
         app.open_dialog();
     }
-    // Join a file someone shared (the Join dialog shows what the join is doing).
-    subheading(ui, t, tr("Join with a code"));
-    ui.scope(|ui| {
-        ui.set_max_width(540.0);
-        crate::live::join_row(app, ui, 260.0);
-    });
-    opened_join(app);
-    if !app.session.prefs.getting_started_dismissed {
-        ui.add_space(28.0);
-        getting_started(app, ui, t);
-    }
-    open_files(app, ui, t, "");
-    // In team mode, the files you opened lately on the team's server come first.
-    let team = crate::team::server(app).map_or(0, |server| crate::accounts::team_recents(app, ui, t, &server));
-    if team == 0 && crate::home_recents::listed(&app.session.prefs.recent_files).next().is_none() {
-        // A first run: nothing to reopen yet, so offer something to start from.
-        subheading(ui, t, tr("Start from a template"));
-        let shown: Vec<&Template> = TEMPLATES.iter().take(FIRST_RUN).collect();
-        template_grid(app, ui, t, &shown);
-        ui.add_space(12.0);
-        if widgets::button(ui, tr("See all templates"), false, true).clicked() {
-            app.ui.home_view.section = Section::Templates;
-        }
+}
+
+/// Drafts: your files on your team's server in no team (on a server from before teams, those no one
+/// else may open yet).
+fn drafts(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    heading(ui, t, tr("Drafts"));
+    let ctx = ui.ctx().clone();
+    let Some(files) = crate::accounts::team_files(app, &ctx, "drafts") else {
+        crate::accounts::sign_in_prompt(app, ui, t);
         return;
-    }
-    crate::home_recents::section(app, ui, t, "");
+    };
+    new_and_open(app, ui, t);
+    // With teams, your files in no team; on a server from before them, yours shared with no one.
+    let org = crate::accounts::org(app, &ctx).filter(|o| o.supported);
+    let draft = |e: &crate::home_recents::TeamEntry| match &org {
+        Some(org) => e.owner && org.team_of(&e.file).is_none(),
+        None => e.draft(),
+    };
+    let drafts: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(draft)).collect();
+    let empty = if crate::accounts::asking(app) {
+        tr("Asking the server…")
+    } else if org.is_some() {
+        tr("No drafts. A new file is a draft of yours until you move it to a team.")
+    } else {
+        tr("No drafts. A new file is a draft of yours until you share it; then it moves to Team.")
+    };
+    crate::home_recents::show(app, ui, t, tr("Your drafts"), drafts, empty);
 }
 
 /// The Open files list: the documents whose name or path has `query` (lower case; all for ""), a
@@ -488,151 +518,4 @@ fn lines(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32, ro
     let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width.max(1.0));
     job.wrap.max_rows = rows;
     ui.fonts_mut(|f| f.layout_job(job))
-}
-
-fn matches(template: &Template, query: &str, kind: Option<Kind>) -> bool {
-    let q = query.trim().to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&q);
-    kind.is_none_or(|k| k == template.kind)
-        && (q.is_empty()
-            || [template.name, template.description, template.kind.label()].into_iter().any(|s| has(s) || has(tr(s)))
-            || has(template.size))
-}
-
-/// Draw template search and kind filter, show no-match guidance and a "Show all templates"
-/// button that clears the query and kind, and lay matching templates out in a grid.
-fn templates(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
-    heading(ui, t, tr("Templates"));
-    ui.horizontal(|ui| {
-        let search = widgets::text_input(ui, Id::unique("home_template_search"), &mut app.ui.home_view.query, 260.0, tr("Search templates"));
-        a11y::text(&search, tr("Search templates"), &app.ui.home_view.query);
-        let labels: Vec<&str> = std::iter::once(tr("All")).chain(Kind::ALL.iter().map(|k| tr(k.label()))).collect();
-        let active = app.ui.home_view.kind.and_then(|k| Kind::ALL.iter().position(|x| *x == k)).map_or(0, |i| i + 1);
-        ui.scope(|ui| {
-            ui.set_max_width((labels.len() as f32 * 124.0).min(ui.available_width()));
-            if let Some(i) = widgets::segmented_text(ui, &labels, active) {
-                app.ui.home_view.kind = i.checked_sub(1).and_then(|i| Kind::ALL.get(i).copied());
-            }
-        });
-    });
-    ui.add_space(24.0);
-    let (query, kind) = (app.ui.home_view.query.clone(), app.ui.home_view.kind);
-    let shown: Vec<&Template> = TEMPLATES.iter().filter(|x| matches(x, &query, kind)).collect();
-    if shown.is_empty() {
-        ui.add_space(24.0);
-        ui.label(egui::RichText::new(tr("No templates match your search")).font(semibold(13.0)).color(t.text));
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(tr("Try another word, or look at every kind.")).font(regular(12.0)).color(t.text_secondary));
-        ui.add_space(14.0);
-        if widgets::button(ui, tr("Show all templates"), false, true).clicked() {
-            app.ui.home_view.query.clear();
-            app.ui.home_view.kind = None;
-        }
-        return;
-    }
-    template_grid(app, ui, t, &shown);
-}
-
-/// Template cards in as many columns as fit; choosing one opens a new document made from it.
-fn template_grid(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: &[&Template]) {
-    let columns = (((ui.available_width() + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
-    let dark = ui.visuals().dark_mode;
-    let mut thumbs: Thumbs = ui.data(|d| d.get_temp(Id::unique("template_thumbs"))).unwrap_or_default();
-    let mut chosen = None;
-    let mut rendered = false;
-    for row in list.chunks(columns) {
-        ui.horizontal(|ui| {
-            for template in row {
-                let key = (template.id, dark);
-                if !thumbs.0.contains_key(&key) && ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(CARD_W, CARD_H))) {
-                    if rendered {
-                        // One a frame keeps the screen moving; the rest follow.
-                        ui.ctx().request_repaint();
-                    } else {
-                        thumbs.0.insert(key, thumbnail(ui.ctx(), template, app.session.new_page_background()));
-                        rendered = true;
-                    }
-                }
-                if template_card(ui, t, template, thumbs.0.get(&key).and_then(Option::as_ref)) {
-                    chosen = Some(*template);
-                }
-            }
-        });
-        ui.add_space(GAP);
-    }
-    ui.data_mut(|d| d.insert_temp(Id::unique("template_thumbs"), thumbs));
-    if let Some(template) = chosen
-        && app.run("file.newFromTemplate", json!({"template": template.id, "name": tr(template.name)})).is_some()
-    {
-        app.ui.home = false;
-        crate::team::adopt(app);
-    }
-}
-
-fn template_card(ui: &mut Ui, t: &Tokens, template: &Template, thumb: Option<&Thumb>) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
-    let (name, description) = (tr(template.name), tr(template.description));
-    a11y::button(&resp, &format!("{name}: {description}"));
-    card_frame(ui, t, r, &resp);
-    let picture = Rect::from_min_size(r.min, vec2(CARD_W, THUMB_H)).shrink(1.0);
-    let top = CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
-    match thumb {
-        Some(thumb) => {
-            ui.painter().rect_filled(picture, top, thumb.page);
-            let size = thumb.texture.size_vec2();
-            let inner = picture.shrink(10.0);
-            let fit = (inner.width() / size.x).min(inner.height() / size.y);
-            let image = Rect::from_center_size(inner.center(), size * fit);
-            ui.painter().image(thumb.texture.id(), image, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        None => {
-            ui.painter().rect_filled(picture, top, t.field);
-            icons::paint(ui.painter(), Rect::from_center_size(picture.center(), vec2(20.0, 20.0)), Icon::Frame, t.icon_secondary);
-        }
-    }
-    ui.painter().line_segment([picture.left_bottom(), picture.right_bottom()], Stroke::new(1.0, t.border));
-    let (x, w) = (r.min.x + 14.0, CARD_W - 28.0);
-    let y = picture.max.y + 20.0;
-    ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, widgets::elide_font(ui, name, w, semibold(12.0)), semibold(12.0), t.text);
-    let galley = lines(ui, description, regular(11.0), t.text_secondary, w, 2);
-    ui.painter().galley(pos2(x, y + 11.0), galley, t.text_secondary);
-    let tag = format!("{} · {}", tr(template.kind.label()), template.size);
-    ui.painter().text(pos2(x, r.max.y - 15.0), Align2::LEFT_CENTER, widgets::elide_font(ui, &tag, w, regular(10.0)), regular(10.0), t.text_tertiary);
-    resp.clicked()
-}
-
-/// A template's picture: its first page's frames, and the page colour they sit on.
-#[derive(Clone)]
-struct Thumb {
-    texture: egui::TextureHandle,
-    page: Color32,
-}
-
-/// Pictures by template and theme (the page colour follows the theme); `None`: nothing to show.
-#[derive(Clone, Default)]
-struct Thumbs(BTreeMap<(&'static str, bool), Option<Thumb>>);
-
-/// Build `template` and render the top of its first page to fit a card.
-fn thumbnail(ctx: &egui::Context, template: &Template, background: figcraft_color::Color) -> Option<Thumb> {
-    let doc = template.build(background).ok()?;
-    let frames = doc.node(doc.first_page()?)?.children.clone();
-    let bounds = frames.iter().filter_map(|id| figcraft_render::export_bounds(&doc, *id)).reduce(|a, b| a.union(b))?;
-    if !(bounds.width() > 0.0 && bounds.height() > 0.0) {
-        return None;
-    }
-    // A page much taller than a card shows its top, as wide as the card.
-    let (w, h) = (f64::from(CARD_W - 22.0), f64::from(THUMB_H - 22.0));
-    let area = figcraft_geom::Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1.min(bounds.y0 + bounds.width() * h / w * 1.5));
-    let scale = (w / area.width()).min(h / area.height()) * f64::from(ctx.pixels_per_point());
-    let pix = figcraft_render::render_area(&doc, &frames, area, scale.min(1.0))?;
-    let image = crate::render_worker::screen_image(&pix, doc.color_profile);
-    let texture = ctx.load_texture(format!("template-thumb-{}", template.id), image, egui::TextureOptions::LINEAR);
-    Some(Thumb { texture, page: crate::theme::c32(background) })
-}
-
-/// Tests: the templates whose pictures are cached for the light or dark theme.
-#[cfg(test)]
-pub(crate) fn cached_thumbnails(ctx: &egui::Context, dark: bool) -> Vec<&'static str> {
-    let thumbs: Thumbs = ctx.data(|d| d.get_temp(Id::unique("template_thumbs"))).unwrap_or_default();
-    thumbs.0.iter().filter(|((_, d), thumb)| *d == dark && thumb.is_some()).map(|((id, _), _)| *id).collect()
 }

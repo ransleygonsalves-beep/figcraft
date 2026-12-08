@@ -106,7 +106,7 @@ fn the_browser_shares_through_a_server_but_does_not_host() {
     let shapes = h.frames(3);
     h.click(text_center(&shapes, "Share"));
     let shapes = h.frames(2);
-    assert!(has_text(&shapes, "Online sharing is off: no server is set in Preferences. Here you can join a shared file."));
+    assert!(has_text(&shapes, "Online sharing is off: no server is set in Home ▸ Settings ▸ Server. Here you can join a shared file."));
     assert!(!has_text(&shapes, "Start sharing") && !has_text(&shapes, "Local network"));
     assert!(has_text(&shapes, "Join with a code") && has_text(&shapes, "Join"));
     assert!(has_text(
