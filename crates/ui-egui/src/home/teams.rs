@@ -212,14 +212,24 @@ fn ask_members(app: &mut FigApp, ctx: &egui::Context, team: &str, admin: bool) {
     }
 }
 
-/// A team's members, a row each (an admin takes people out and adds them from everyone on the
-/// server).
+/// What an admin changes on a member's row.
+enum Change {
+    /// Add (`true`) or take out of the team.
+    Member(u64, bool),
+    /// Their seat, on the whole server.
+    Seat(u64, Seat),
+}
+
+/// A team's members, a row each. An admin adds people from everyone on the server, takes them out
+/// (⋯) and sets their seat (a seat is theirs on the whole server; their own seat another admin
+/// changes).
 fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
     let list = match &app.ui.account.team_members {
         Some((id, Some(list))) if id == team => list.clone(),
         _ => return widgets::label(ui, tr("Asking the server…"), t.text_secondary),
     };
-    let mut change: Option<(u64, bool)> = None;
+    let me = crate::accounts::me(app).map(|(_, email, _)| email).unwrap_or_default();
+    let mut change: Option<Change> = None;
     if admin {
         add_row(app, ui, t, &list, &mut change);
         ui.add_space(8.0);
@@ -227,6 +237,9 @@ fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
     let note = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(regular(11.0)).color(t.text_secondary));
     note(ui, &trf("In this team: {count}", &[("count", &list.len())]));
     note(ui, tr("Members edit the team's files, except viewers, who view and comment."));
+    if admin {
+        note(ui, tr("A seat is someone's on the whole server: changing it here changes it everywhere."));
+    }
     if list.is_empty() {
         ui.add_space(4.0);
         widgets::label(ui, tr("No one is in this team yet."), t.text_secondary);
@@ -243,23 +256,36 @@ fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
                 note(ui, email);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if admin
-                    && widgets::button(ui, tr("Remove"), false, true).on_hover_text(trf("Take {name} out of the team", &[("name", &name)])).clicked()
-                {
-                    change = Some((id, false));
+                let seat = Seat::of(u);
+                if !admin {
+                    note(ui, seat.label());
+                    return;
                 }
-                note(ui, Seat::of(u).label());
+                let more = icons::button(ui, Icon::Dots, 24.0, false, &trf("Actions for {name}", &[("name", &name)]));
+                crate::right::menu_popup(&more).width(200.0).show(|ui| {
+                    if crate::right::menu_item(ui, tr("Remove from team"), "") {
+                        change = Some(Change::Member(id, false));
+                        ui.close();
+                    }
+                });
+                if email == me {
+                    note(ui, seat.label()).on_hover_text(tr("Your own account: another admin changes it."));
+                } else if let Some(s) = crate::accounts::seat_dropdown(ui, seat, name, true) {
+                    change = Some(Change::Seat(id, s));
+                }
             });
         });
     }
-    if let Some((id, member)) = change {
-        let ctx = ui.ctx().clone();
-        set_member(app, &ctx, team, id, member);
+    let ctx = ui.ctx().clone();
+    match change {
+        Some(Change::Member(id, member)) => set_member(app, &ctx, team, id, member),
+        Some(Change::Seat(id, seat)) => set_seat(app, &ctx, team, id, seat),
+        None => {}
     }
 }
 
 /// Add people (admins): a dropdown of everyone on the server who isn't in the team.
-fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut Option<(u64, bool)>) {
+fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut Option<Change>) {
     let others: Vec<&Value> =
         app.ui.account.org_users.iter().flatten().filter(|u| u["disabled"] != true && !list.iter().any(|m| m["id"] == u["id"])).collect();
     ui.horizontal(|ui| {
@@ -271,7 +297,7 @@ fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut O
             for u in &others {
                 let label = format!("{} · {}", u["name"].as_str().unwrap_or_default(), u["email"].as_str().unwrap_or_default());
                 if crate::right::menu_item(ui, &label, "") {
-                    *change = u["id"].as_u64().map(|id| (id, true));
+                    *change = u["id"].as_u64().map(|id| Change::Member(id, true));
                     ui.close();
                 }
             }
@@ -290,6 +316,17 @@ fn set_member(app: &mut FigApp, ctx: &egui::Context, team: &str, id: u64, member
             ask_members(app, ctx, &again, true);
             crate::accounts::refresh_org(app, ctx);
         }),
+    );
+}
+
+fn set_seat(app: &mut FigApp, ctx: &egui::Context, team: &str, id: u64, seat: Seat) {
+    let server = app.session.prefs.publish_server.trim().to_string();
+    let again = team.to_string();
+    app.run_background(
+        ctx,
+        "account.setSeat",
+        json!({"server": server, "id": id, "seat": seat.id()}),
+        Box::new(move |app, ctx, _| ask_members(app, ctx, &again, true)),
     );
 }
 
