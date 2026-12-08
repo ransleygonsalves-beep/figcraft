@@ -180,10 +180,10 @@ fn harness(records: Vec<Value>) -> (Harness, Shared) {
     (h, script)
 }
 
-/// Open the Team section from the sidebar; what it shows once the servers answered.
+/// Open Shared with you from the sidebar; what it shows once the servers answered.
 fn open(h: &mut Harness) -> Vec<Shape> {
     let shapes = h.frames(1);
-    h.click(text_center(&shapes, "Team"));
+    h.click(text_center(&shapes, "Shared with you"));
     h.frames(4)
 }
 
@@ -216,7 +216,7 @@ fn owned_requests(script: &Shared) -> Vec<(String, usize)> {
 fn nothing_is_asked_until_the_section_opens_then_each_server_once() {
     let (mut h, script) = harness(vec![record(SERVER, "a", true), record(OTHER, "b", false), record(SERVER, "c", false)]);
     let shapes = h.frames(2);
-    assert!(has_text(&shapes, "Recents") && has_text(&shapes, "Team") && !has_text(&shapes, "Published from this computer"));
+    assert!(has_text(&shapes, "Recents") && has_text(&shapes, "Shared with you") && !has_text(&shapes, "Published from this computer"));
     assert!(script.lock().unwrap().asked.is_empty(), "the home screen alone asks nothing");
     let shapes = open(&mut h);
     assert!(has_text(&shapes, "Published from this computer") && !has_text(&shapes, "Open files"));

@@ -19,6 +19,7 @@ pub mod home_recents;
 pub mod online;
 pub mod settings;
 pub mod sign_in;
+pub mod teams;
 
 /// The section the home screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,7 +27,11 @@ pub enum Section {
     #[default]
     Recents,
     Drafts,
-    Team,
+    /// The files shared with you that aren't in a team of yours (and, outside team mode, what you
+    /// published from this computer).
+    Shared,
+    /// A team's page: [`Home::team`] says which.
+    TeamPage,
     /// Kept at the bottom of the sidebar, above Preferences.
     Settings,
 }
@@ -36,7 +41,7 @@ impl Section {
     const ALL: [(Section, Icon, &str); 3] = [
         (Section::Recents, Icon::Clock, tr_noop("Recents")),
         (Section::Drafts, Icon::Page, tr_noop("Drafts")),
-        (Section::Team, Icon::Online, tr_noop("Team")),
+        (Section::Shared, Icon::Online, tr_noop("Shared with you")),
     ];
 
     /// The id `ui.set {homeSection}` and `ui.inspect` use.
@@ -44,15 +49,16 @@ impl Section {
         match self {
             Section::Recents => "recents",
             Section::Drafts => "drafts",
-            Section::Team => "team",
+            Section::Shared => "shared",
+            Section::TeamPage => "teamPage",
             Section::Settings => "settings",
         }
     }
 
-    /// `online`, Team's id before it was renamed, still names it.
+    /// `online` and `team`, its ids before it was renamed, still name Shared with you.
     pub fn parse(id: &str) -> Option<Section> {
-        let id = if id == "online" { "team" } else { id };
-        Section::ALL.into_iter().map(|(section, ..)| section).chain([Section::Settings]).find(|section| section.id() == id)
+        let id = if matches!(id, "online" | "team") { "shared" } else { id };
+        Section::ALL.into_iter().map(|(section, ..)| section).chain([Section::TeamPage, Section::Settings]).find(|section| section.id() == id)
     }
 }
 
@@ -65,6 +71,9 @@ pub struct Home {
     /// The recent files: what is known about each, and the selection.
     pub recents: crate::home_recents::Recents,
     pub settings: settings::SettingsUi,
+    /// The team whose page shows ([`Section::TeamPage`]): its id.
+    pub team: Option<String>,
+    pub team_page: teams::PageUi,
 }
 
 const SIDEBAR: f32 = 240.0;
@@ -150,14 +159,14 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, t.border));
         sidebar(app, ui, &t, left);
         crate::accounts::windows(app, ui.ctx(), &t);
-        let paged = matches!(app.ui.home_view.section, Section::Team | Section::Settings);
+        let paged = matches!(app.ui.home_view.section, Section::Shared | Section::TeamPage | Section::Settings);
         if app.ui.home_view.file_query.trim().is_empty() && paged {
             // The Team and Settings pages lay themselves out in the area (and scroll on their own).
             let area = Rect::from_min_max(pos2(left.max.x + 40.0, rect.min.y + 24.0), rect.max - vec2(40.0, 24.0));
-            if app.ui.home_view.section == Section::Team {
-                crate::online::section(app, ui, area, &t);
-            } else {
-                settings::page(app, ui, area, &t);
+            match app.ui.home_view.section {
+                Section::Shared => crate::online::section(app, ui, area, &t),
+                Section::TeamPage => teams::page(app, ui, area, &t),
+                _ => settings::page(app, ui, area, &t),
             }
             opened_join(app);
             return;
@@ -223,6 +232,7 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
         y += 34.0;
     }
     let pref_y = (left.max.y - 44.0).max(y + 46.0);
+    teams::sidebar(app, ui, t, Rect::from_min_max(pos2(left.min.x + 8.0, y + 8.0), pos2(left.max.x - 8.0, pref_y - 48.0)));
     let settings = Rect::from_min_size(pos2(left.min.x + 8.0, pref_y - 34.0), vec2(SIDEBAR - 16.0, 32.0));
     section_tab(app, ui, t, settings, (Section::Settings, Icon::Settings, tr_noop("Settings")));
     if pref_y - 34.0 > y + 12.0 {
@@ -310,7 +320,7 @@ fn search_results(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
 }
 
 /// A ring around a card or row that has the keyboard.
-fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, resp: &Response, radius: u8) {
+pub(super) fn focus_ring(ui: &Ui, t: &Tokens, rect: Rect, resp: &Response, radius: u8) {
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, CornerRadius::same(radius), Stroke::new(2.0, t.focus), StrokeKind::Outside);
     }
@@ -387,8 +397,8 @@ fn new_and_open(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// Drafts: your files on your team's server that no one else may open yet. Sharing one moves it to
-/// Team.
+/// Drafts: your files on your team's server in no team (on a server from before teams, those no one
+/// else may open yet).
 fn drafts(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, t, tr("Drafts"));
     let ctx = ui.ctx().clone();
@@ -397,9 +407,17 @@ fn drafts(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         return;
     };
     new_and_open(app, ui, t);
-    let drafts: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(crate::home_recents::TeamEntry::draft)).collect();
+    // With teams, your files in no team; on a server from before them, yours shared with no one.
+    let org = crate::accounts::org(app, &ctx).filter(|o| o.supported);
+    let draft = |e: &crate::home_recents::TeamEntry| match &org {
+        Some(org) => e.owner && org.team_of(&e.file).is_none(),
+        None => e.draft(),
+    };
+    let drafts: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(draft)).collect();
     let empty = if crate::accounts::asking(app) {
         tr("Asking the server…")
+    } else if org.is_some() {
+        tr("No drafts. A new file is a draft of yours until you move it to a team.")
     } else {
         tr("No drafts. A new file is a draft of yours until you share it; then it moves to Team.")
     };

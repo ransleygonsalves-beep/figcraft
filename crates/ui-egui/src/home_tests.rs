@@ -54,31 +54,34 @@ fn press(u: &mut Ui, key: Key) {
 }
 
 #[test]
-fn the_sidebar_has_recents_drafts_and_team() {
+fn the_sidebar_has_recents_drafts_and_shared_with_you() {
     let mut u = first_run();
     let s = shapes(&mut u);
-    assert!(has_text(&s, "Recents") && has_text(&s, "Drafts") && has_text(&s, "Team"));
+    assert!(has_text(&s, "Recents") && has_text(&s, "Drafts") && has_text(&s, "Shared with you"));
     assert!(!has_text(&s, "Templates") && !has_text(&s, "Online") && !has_text(&s, "Community"));
     u.ctx.enable_accesskit();
     u.frame(vec![]);
     let nodes: Vec<_> = u.frame_output(vec![]).platform_output.accesskit_update.unwrap().nodes.into_iter().map(|(_, n)| n).collect();
     let tab = |label: &str| nodes.iter().find(|n| n.role() == Role::Tab && n.label() == Some(label)).unwrap_or_else(|| panic!("no tab {label}"));
-    assert_eq!((tab("Recents").is_selected(), tab("Drafts").is_selected(), tab("Team").is_selected()), (Some(true), Some(false), Some(false)));
-    // In reading order: Recents, Drafts, Team.
+    assert_eq!(
+        (tab("Recents").is_selected(), tab("Drafts").is_selected(), tab("Shared with you").is_selected()),
+        (Some(true), Some(false), Some(false))
+    );
+    // In reading order: Recents, Drafts, Shared with you.
     let top = |label: &str| tab(label).bounds().unwrap().y0;
-    assert!(top("Recents") < top("Drafts") && top("Drafts") < top("Team"));
+    assert!(top("Recents") < top("Drafts") && top("Drafts") < top("Shared with you"));
     // Each is clicked into, and `ui.inspect` and `ui.set {homeSection}` name them the same way.
-    for (label, section) in [("Team", Section::Team), ("Drafts", Section::Drafts), ("Recents", Section::Recents)] {
+    for (label, section) in [("Shared with you", Section::Shared), ("Drafts", Section::Drafts), ("Recents", Section::Recents)] {
         let s = shapes(&mut u);
         click(&mut u, text_center(&s, label));
         assert_eq!(u.app.ui.home_view.section, section);
         let inspect = u.app.inspect();
         assert_eq!(inspect["homeSection"], section.id());
-        assert_eq!(inspect["online"]["open"], section == Section::Team);
+        assert_eq!(inspect["online"]["open"], section == Section::Shared);
         assert_eq!(Section::parse(section.id()), Some(section));
     }
-    // Team's old name still names it; Templates is gone.
-    assert_eq!((Section::parse("online"), Section::parse("templates")), (Some(Section::Team), None));
+    // Its old names still name it; Templates is gone.
+    assert_eq!((Section::parse("online"), Section::parse("team"), Section::parse("templates")), (Some(Section::Shared), Some(Section::Shared), None));
 }
 
 #[test]
@@ -113,7 +116,7 @@ fn drafts_are_your_unshared_files_and_team_the_shared_ones() {
     );
     let s = settle(&mut u);
     assert!(has_text(&s, "Moodboard") && !has_text(&s, "Brand kit") && !has_text(&s, "Checkout flow"), "Drafts: yours, shared with no one");
-    u.app.ui.home_view.section = Section::Team;
+    u.app.ui.home_view.section = Section::Shared;
     let s = settle(&mut u);
     assert!(!has_text(&s, "Moodboard") && has_text(&s, "Brand kit") && has_text(&s, "Checkout flow"), "Team: the shared ones");
     // In team mode (the team's own page), Recents shows the files you opened there beside the files
@@ -260,7 +263,7 @@ fn a_search_keeps_the_other_recent_files_pictures_and_the_selection() {
 fn the_home_screen_draws_no_frames_while_nothing_changes() {
     let (mut h, _) = crate::live_tests::Harness::new();
     h.app.ui.home = true;
-    for tab in [Section::Drafts, Section::Team, Section::Recents] {
+    for tab in [Section::Drafts, Section::Shared, Section::Recents] {
         h.app.ui.home_view.section = tab;
         h.frames(60);
         let (_, delay) = h.frame(vec![]);
@@ -332,7 +335,7 @@ fn the_getting_started_card_closes_stays_closed_and_comes_back_from_help() {
     // Help ▸ Getting started: back on the home screen, from wherever.
     u.app.run("file.new", json!({}));
     u.app.ui.home = false;
-    u.app.ui.home_view.section = Section::Team;
+    u.app.ui.home_view.section = Section::Shared;
     crate::menus::invoke(&mut u.app, "help.gettingStarted");
     assert!(u.app.ui.home && u.app.ui.home_view.section == Section::Recents && !u.app.session.prefs.getting_started_dismissed);
     assert!(has_text(&settle(&mut u), "Getting started"));
@@ -350,7 +353,7 @@ fn tab_walks_the_sidebar_in_order_before_a_sections_controls() {
         }
     }
     let at = |name: &str| names.iter().position(|n| n == name).unwrap_or_else(|| panic!("Tab never reached {name:?}: {names:?}"));
-    assert!(at("Recents") < at("Drafts") && at("Drafts") < at("Team") && at("Team") < at("Open file"), "{names:?}");
+    assert!(at("Recents") < at("Drafts") && at("Drafts") < at("Shared with you") && at("Shared with you") < at("Open file"), "{names:?}");
 }
 
 /// A temporary directory of its own for a test's files, removed with them when dropped.
@@ -825,7 +828,7 @@ fn home_screen_preferences_shortcut_and_sidebar_access() {
 fn settings_holds_the_account_tools_and_admin_only_for_admins() {
     let mut u = first_run();
     crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", vec![]);
-    u.app.ui.home_view.section = Section::Team;
+    u.app.ui.home_view.section = Section::Shared;
     let s = settle(&mut u);
     assert!(has_text(&s, "Ada on team.example"));
     assert!(!has_text(&s, "Join with a code") && !has_text(&s, "Change password") && !has_text(&s, "Sign out"));
@@ -850,7 +853,7 @@ fn a_team_files_menu_button_offers_rename_and_delete_only_to_its_owner() {
             json!({"file": "c", "name": "Checkout flow", "access": "edit", "owner": false, "updated": 3, "shared": true}),
         ],
     );
-    u.app.ui.home_view.section = Section::Team;
+    u.app.ui.home_view.section = Section::Shared;
     settle(&mut u);
     u.ctx.enable_accesskit();
     let mut menu_of = |name: &str| {
@@ -867,4 +870,50 @@ fn a_team_files_menu_button_offers_rename_and_delete_only_to_its_owner() {
     assert!(has_text(&mine, "Share…") && has_text(&mine, "Rename…") && has_text(&mine, "Delete…"));
     let theirs = menu_of("Checkout flow");
     assert!(has_text(&theirs, "Share…") && !has_text(&theirs, "Rename…") && !has_text(&theirs, "Delete…"));
+}
+
+/// With teams, each file of the team's server shows in one place: your drafts (yours, in no team),
+/// its team's page, or Shared with you (someone else's, outside your teams). A file you manage
+/// offers Move to, unless your seat is a viewer's; only admins are offered New team.
+#[test]
+fn teams_split_drafts_team_pages_and_shared_with_you() {
+    use crate::accounts::Seat;
+    let mut u = first_run();
+    let file = |id: &str, name: &str, owner: bool| json!({"file": id, "name": name, "access": "edit", "owner": owner, "updated": 2, "shared": true});
+    crate::accounts::test_signed_in(
+        &mut u.app,
+        "wss://team.example/",
+        vec![file("d", "Draft of mine", true), file("t", "Team file", false), file("o", "Their file", false)],
+    );
+    let team = json!({"id": "t1", "name": "Design", "members": 2, "member": true, "files": ["t"]});
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team.clone()]);
+    let seen = |u: &mut Ui, section: Section| {
+        u.app.ui.home_view.section = section;
+        u.app.ui.home_view.team = Some("t1".into());
+        let s = settle(u);
+        ["Draft of mine", "Team file", "Their file"].map(|name| has_text(&s, name))
+    };
+    assert_eq!(seen(&mut u, Section::Drafts), [true, false, false]);
+    assert_eq!(seen(&mut u, Section::TeamPage), [false, true, false]);
+    assert_eq!(seen(&mut u, Section::Shared), [false, false, true]);
+    let s = shapes(&mut u);
+    assert!(has_text(&s, "Teams") && has_text(&s, "Design"), "the sidebar lists your team");
+
+    u.app.ui.home_view.section = Section::Drafts;
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    let look = |u: &mut Ui| {
+        u.frame(vec![]);
+        let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+        let labels: Vec<String> = nodes.iter().filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+        let b =
+            nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Actions for Draft of mine")).and_then(|n| n.bounds()).expect("a menu button");
+        click(u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        let menu = shapes(u);
+        press(u, Key::Escape);
+        (has_text(&menu, "Move to"), labels.iter().any(|l| l == "New team"))
+    };
+    assert_eq!(look(&mut u), (true, false), "an editor moves their file; only admins make teams");
+    crate::accounts::test_org(&mut u.app, Seat::View, vec![team]);
+    assert!(!look(&mut u).0, "a viewer moves nothing");
 }

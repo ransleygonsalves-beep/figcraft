@@ -173,7 +173,7 @@ fn signing_in_lands_on_recents_and_signing_out_brings_the_card_back() {
 #[test]
 fn the_servers_yes_to_the_card_lands_on_recents_not_online() {
     let mut u = team_page();
-    u.app.ui.home_view.section = Section::Team;
+    u.app.ui.home_view.section = Section::Shared;
     let ctx = u.ctx.clone();
     signed_in(&mut u.app, &ctx, json!({}));
     assert_eq!(u.app.ui.home_view.section, Section::Recents);

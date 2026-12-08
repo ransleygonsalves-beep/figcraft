@@ -79,10 +79,10 @@ pub struct AccountUi {
     pub share: Option<ShareDialog>,
     /// Settings ▸ Admin ▸ People: the accounts (`None` while asked).
     pub people: Option<Vec<Value>>,
-    /// The last invite made: its code, and whether it makes an admin.
-    pub invite: Option<(String, bool)>,
-    /// The next invite makes an admin.
-    pub invite_admin: bool,
+    /// The last invite made: its code and the seat it gives.
+    pub invite: Option<(String, Seat)>,
+    /// The seat the next invite gives (a viewer's unless the admin picks another).
+    pub invite_seat: Seat,
     /// The last password reset code made: whose (name) and the code.
     pub reset: Option<(String, String)>,
     /// Settings ▸ Tokens for agents.
@@ -114,6 +114,105 @@ pub struct AccountUi {
     recent_asked: Option<String>,
     /// The frame Home ▸ Recents last drew them in (it asks again after a gap: Home shown again).
     recent_drawn: Option<u64>,
+    /// Your seat and teams on the team's server (`None`: not asked yet).
+    pub org: Option<Org>,
+    /// The server (and account) the seat and teams were last asked of, and the frame they were
+    /// last drawn in (shown again after a gap, they are asked again).
+    org_asked: Option<String>,
+    org_drawn: Option<u64>,
+    /// A team page's members (`None` while asked), for which team.
+    pub team_members: Option<(String, Option<Vec<Value>>)>,
+    /// Everyone on the server with their seat, for adding people to a team (`None`: not asked).
+    pub org_users: Option<Vec<Value>>,
+    /// The New team window: the name typed.
+    pub new_team: Option<String>,
+    /// A team being renamed (its id and the name typed), or waiting for its deletion to be
+    /// confirmed (its id and name).
+    pub renaming_team: Option<(String, String)>,
+    pub deleting_team: Option<(String, String)>,
+}
+
+/// A seat on the team's server: a viewer views and comments, an editor edits and makes files, an
+/// admin also manages people, teams and every file. Everyone invited starts as a viewer unless
+/// the invite says otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seat {
+    #[default]
+    View,
+    Edit,
+    Admin,
+}
+
+impl Seat {
+    pub const ALL: [Seat; 3] = [Seat::View, Seat::Edit, Seat::Admin];
+
+    /// The id commands use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Seat::View => "view",
+            Seat::Edit => "edit",
+            Seat::Admin => "admin",
+        }
+    }
+
+    /// An account as `account.orgUsers` lists it (`seat`), or `account.users` on a server from
+    /// before seats (`admin`: everyone else edits).
+    pub fn of(user: &Value) -> Seat {
+        match user["seat"].as_str() {
+            Some(id) => Seat::parse(id),
+            None if user["admin"] == true => Seat::Admin,
+            None => Seat::Edit,
+        }
+    }
+
+    /// A seat by its id (an unknown one: a viewer's, the least).
+    pub fn parse(id: &str) -> Seat {
+        Seat::ALL.into_iter().find(|s| s.id() == id).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Seat::View => tr("Viewer"),
+            Seat::Edit => tr("Editor"),
+            Seat::Admin => tr("Admin"),
+        }
+    }
+}
+
+/// Your seat and teams on the team's server, as `account.org` answers.
+#[derive(Clone, Debug, Default)]
+pub struct Org {
+    /// The server knows seats and teams (one from before them answers nothing: no teams shown,
+    /// and drafts are your files shared with no one).
+    pub supported: bool,
+    pub seat: Seat,
+    /// `{id, name, members, member, files: [id]}`, by name.
+    pub teams: Vec<Value>,
+}
+
+impl Org {
+    /// The team `file` is in.
+    pub fn team_of(&self, file: &str) -> Option<&str> {
+        self.teams.iter().find(|t| t["files"].as_array().is_some_and(|f| f.iter().any(|id| id == file))).and_then(|t| t["id"].as_str())
+    }
+
+    /// A team's name.
+    pub fn name_of(&self, team: &str) -> Option<&str> {
+        self.teams.iter().find(|t| t["id"] == team).and_then(|t| t["name"].as_str())
+    }
+
+    /// You may make files and move them (not a viewer).
+    pub fn edits(&self) -> bool {
+        !self.supported || self.seat != Seat::View
+    }
+}
+
+/// Settings ▸ Account ▸ Your name: the name others see when you share with a code or join one,
+/// and on your comments (on your team's server, files show your account's name).
+fn profile(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    crate::settings::heading(ui, t, tr("Your name"));
+    note(ui, t, tr("Shown to others in shared files and comments."));
+    crate::live::name_field(app, ui, Id::unique("pref_user_name"), FIELD_W);
 }
 
 /// The password fields of Settings ▸ Account.
@@ -171,6 +270,10 @@ impl AccountUi {
         self.files = None;
         self.recent = None;
         self.recent_asked = None;
+        self.org = None;
+        self.org_asked = None;
+        self.team_members = None;
+        self.org_users = None;
     }
 }
 
@@ -225,6 +328,48 @@ pub fn team_files(app: &mut FigApp, ctx: &egui::Context, section: &'static str) 
     Some(app.ui.account.files.iter().flatten().map(|f| super::home_recents::Shown::team(&server, f, None)).collect())
 }
 
+/// Your seat and teams on your team's server, asked once per server and account and again each
+/// time Home shows them after something else did: `None` while you aren't signed in (or before the
+/// first answer).
+pub fn org(app: &mut FigApp, ctx: &egui::Context) -> Option<Org> {
+    let server = server(app);
+    let (_, email, _) = signed_in(app, &server)?;
+    let now_for = format!("{server} {email}");
+    let frame = ctx.cumulative_frame_nr();
+    let gap = app.ui.account.org_drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
+    let same = same_account(app.ui.account.org_asked.as_deref(), &now_for);
+    if !same {
+        app.ui.account.org = None;
+    }
+    if (gap || !same) && !app.session.waiting_for("account.org") {
+        refresh_org(app, ctx);
+    }
+    app.ui.account.org.clone()
+}
+
+/// Ask the server for your seat and teams again (after something changed them).
+pub fn refresh_org(app: &mut FigApp, ctx: &egui::Context) {
+    let server = server(app);
+    let Some((_, email, _)) = signed_in(app, &server) else { return };
+    app.ui.account.org_asked = Some(format!("{server} {email}"));
+    app.run_background_or(
+        ctx,
+        "account.org",
+        json!({"server": server}),
+        Box::new(|app, _, v| {
+            let teams = v["teams"].as_array().cloned().unwrap_or_default();
+            app.ui.account.org = Some(Org { supported: true, seat: Seat::parse(v["seat"].as_str().unwrap_or_default()), teams });
+        }),
+        // A server from before teams: none, quietly.
+        Box::new(|app, _, _| app.ui.account.org = Some(Org::default())),
+    );
+}
+
+/// Whether you are an admin of your team's server (as the app last heard).
+pub fn admin(app: &FigApp) -> bool {
+    me(app).is_some_and(|(_, _, admin)| admin)
+}
+
 /// The files of your team's server the app already has, without asking it (the Home search).
 pub fn known_files(app: &FigApp) -> Vec<super::home_recents::Shown> {
     let server = server(app);
@@ -255,6 +400,15 @@ pub fn test_signed_in(app: &mut FigApp, server: &str, files: Vec<Value>) {
     app.ui.account.drawn = Some(u64::MAX - 1);
     app.ui.account.drawn_by = None;
     app.ui.account.recent_drawn = Some(u64::MAX - 1);
+    app.ui.account.org = Some(Org::default());
+    app.ui.account.org_asked = app.ui.account.asked.clone();
+    app.ui.account.org_drawn = Some(u64::MAX - 1);
+}
+
+/// Tests: the server has seats and teams; yours is `seat`, and `teams` as `account.org` lists them.
+#[cfg(test)]
+pub fn test_org(app: &mut FigApp, seat: Seat, teams: Vec<Value>) {
+    app.ui.account.org = Some(Org { supported: true, seat, teams });
 }
 
 /// Whether the server is still being asked for its files.
@@ -321,6 +475,30 @@ pub fn windows(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
     share_dialog(app, ctx, t);
     rename_dialog(app, ctx);
     delete_dialog(app, ctx, t);
+    super::teams::windows(app, ctx, t);
+}
+
+/// Move `file` into team `team` (its id), or back to its owner's drafts.
+pub fn move_file(app: &mut FigApp, ctx: &egui::Context, file: &str, team: Option<String>) {
+    let server = server(app);
+    let to = team.as_deref().and_then(|id| app.ui.account.org.as_ref()?.name_of(id)).map(str::to_string);
+    app.run_background(
+        ctx,
+        "account.moveFile",
+        json!({"server": server, "file": file, "team": team}),
+        Box::new(move |app, ctx, _| {
+            match &to {
+                Some(name) => app.toast(trf("Moved to {team}", &[("team", name)])),
+                None => app.toast(tr("Moved to Drafts")),
+            }
+            refresh_org(app, ctx);
+        }),
+    );
+}
+
+/// Ask the server for the files you may open again (after something changed them).
+pub fn refresh_files(app: &mut FigApp, ctx: &egui::Context) {
+    refresh(app, ctx);
 }
 
 /// Ask for a new name for `file` (now `name`) on your team's server.
@@ -449,6 +627,8 @@ fn open_settings(app: &mut FigApp, tab: crate::settings::Tab) {
 
 /// Settings ▸ Account: who you are, your password and signing out; or signing in.
 pub fn account_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    profile(app, ui, t);
+    ui.add_space(20.0);
     let server = server(app);
     if server.is_empty() {
         widgets::label(ui, tr("Choose your team's server under Server first, then sign in here."), t.text_secondary);
@@ -464,9 +644,14 @@ pub fn account_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         sign_in_buttons(app, ui, &server);
         return;
     };
+    crate::settings::heading(ui, t, tr("Your account"));
     ui.label(RichText::new(&name).font(semibold(16.0)).color(t.text));
     note(ui, t, &email);
-    let role = if admin { tr("Admin") } else { tr("Member") };
+    let role = match app.ui.account.org.as_ref().filter(|o| o.supported) {
+        Some(org) => org.seat.label(),
+        None if admin => tr("Admin"),
+        None => tr("Member"),
+    };
     note(ui, t, &format!("{role} · {}", server_host(&server)));
     ui.add_space(20.0);
     password_form(app, ui, t);
@@ -609,9 +794,19 @@ pub fn agents_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
+/// Everyone on the server with their seat (`account.orgUsers`); a server from before seats lists
+/// them with `account.users` (admins and editors).
 fn ask_people(app: &mut FigApp, ctx: &egui::Context) {
     let params = json!({"server": server(app)});
-    app.run_background(ctx, "account.users", params, Box::new(|app, _, v| app.ui.account.people = v["users"].as_array().cloned()));
+    if !seats(app) {
+        return app.run_background(ctx, "account.users", params, Box::new(|app, _, v| app.ui.account.people = v["users"].as_array().cloned()));
+    }
+    app.run_background(ctx, "account.orgUsers", params, Box::new(|app, _, v| app.ui.account.people = v["users"].as_array().cloned()));
+}
+
+/// Whether your team's server knows seats and teams (as `account.org` last answered).
+pub fn seats(app: &FigApp) -> bool {
+    app.ui.account.org.as_ref().is_some_and(|o| o.supported)
 }
 
 /// The sign-in (or make an account) window.
@@ -801,6 +996,7 @@ pub fn admin_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
 enum AdminAct {
     Tab(usize),
     SetUser(Value),
+    SetSeat(u64, Seat),
     Reset(u64, String),
     Invite,
     Withdraw(String),
@@ -826,6 +1022,15 @@ fn admin_act(app: &mut FigApp, ctx: &egui::Context, a: AdminAct) {
             p["server"] = json!(server);
             app.run_background(ctx, "account.setUser", p, Box::new(|app, ctx, _| ask_people(app, ctx)));
         }
+        AdminAct::SetSeat(id, seat) => {
+            // A server from before seats has two roles: an admin and an editor.
+            let (cmd, p) = if seats(app) {
+                ("account.setSeat", json!({"server": server, "id": id, "seat": seat.id()}))
+            } else {
+                ("account.setUser", json!({"server": server, "id": id, "admin": seat == Seat::Admin}))
+            };
+            app.run_background(ctx, cmd, p, Box::new(|app, ctx, _| ask_people(app, ctx)));
+        }
         AdminAct::Reset(id, name) => app.run_background(
             ctx,
             "account.resetPassword",
@@ -833,13 +1038,15 @@ fn admin_act(app: &mut FigApp, ctx: &egui::Context, a: AdminAct) {
             Box::new(move |app, _, v| app.ui.account.reset = v["code"].as_str().map(|c| (name, c.to_string()))),
         ),
         AdminAct::Invite => {
-            let params = json!({"server": server, "admin": app.ui.account.invite_admin});
+            let seat = app.ui.account.invite_seat;
+            let params =
+                if seats(app) { json!({"server": server, "seat": seat.id()}) } else { json!({"server": server, "admin": seat == Seat::Admin}) };
             app.run_background(
                 ctx,
                 "account.invite",
                 params,
-                Box::new(|app, ctx, v| {
-                    app.ui.account.invite = v["code"].as_str().map(|c| (c.to_string(), v["admin"] == true));
+                Box::new(move |app, ctx, v| {
+                    app.ui.account.invite = v["code"].as_str().map(|c| (c.to_string(), seat));
                     ask_invites(app, ctx);
                 }),
             );
@@ -886,20 +1093,15 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.label(RichText::new(text).font(regular(11.0)).color(t.text_secondary));
 }
 
-/// The roles an admin gives an account, as the role dropdown names them: an editor edits the
-/// files shared with them; an admin also edits every file and manages people.
-fn role(admin: bool) -> &'static str {
-    if admin { tr("Admin") } else { tr("Editor") }
-}
-
-/// A role dropdown in a row: `admin` now; the role picked, when one is.
-fn role_dropdown(ui: &mut Ui, admin: bool, name: &str) -> Option<bool> {
-    let resp = widgets::dropdown(ui, role(admin), ROLE_W, None).on_hover_text(trf("Role of {name}", &[("name", &name)]));
+/// A seat dropdown in a row: `seat` now; the seat picked, when one is. A server from before seats
+/// offers Editor and Admin only (`viewers` false).
+fn seat_dropdown(ui: &mut Ui, seat: Seat, name: &str, viewers: bool) -> Option<Seat> {
+    let resp = widgets::dropdown(ui, seat.label(), SEAT_W, None).on_hover_text(trf("Seat of {name}", &[("name", &name)]));
     let mut picked = None;
-    crate::right::menu_popup(&resp).width(ROLE_W + 40.0).show(|ui| {
-        for a in [false, true] {
-            if crate::right::menu_check(ui, a == admin, role(a), "") {
-                picked = (a != admin).then_some(a);
+    crate::right::menu_popup(&resp).width(SEAT_W + 40.0).show(|ui| {
+        for s in Seat::ALL.into_iter().filter(|s| viewers || *s != Seat::View) {
+            if crate::right::menu_check(ui, s == seat, s.label(), "") {
+                picked = (s != seat).then_some(s);
                 ui.close();
             }
         }
@@ -907,8 +1109,8 @@ fn role_dropdown(ui: &mut Ui, admin: bool, name: &str) -> Option<bool> {
     picked
 }
 
-/// The role dropdown's width.
-const ROLE_W: f32 = 110.0;
+/// The seat dropdown's width.
+const SEAT_W: f32 = 110.0;
 
 fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>, me: &str, act: &mut Option<AdminAct>) {
     let Some(users) = list else { return widgets::label(ui, tr("Asking the server…"), t.text_secondary) };
@@ -921,12 +1123,17 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
         .filter(|u| q.is_empty() || [&u["name"], &u["email"]].iter().any(|f| f.as_str().is_some_and(|s| s.to_lowercase().contains(&q))))
         .collect();
     note(ui, t, &trf("{shown} of {total} people", &[("shown", &found.len()), ("total", &users.len())]));
-    note(ui, t, tr("Editors edit the files shared with them. Admins edit every file and manage people."));
+    let viewers = seats(app);
+    if viewers {
+        note(ui, t, tr("Viewers view and comment. Editors edit and make files. Admins also manage people, teams and every file."));
+    } else {
+        note(ui, t, tr("Editors edit the files shared with them. Admins edit every file and manage people."));
+    }
     ui.add_space(8.0);
     let width = ui.available_width();
     for u in found {
         let (id, name, email) = (u["id"].as_u64().unwrap_or(0), u["name"].as_str().unwrap_or_default(), u["email"].as_str().unwrap_or_default());
-        let (admin, disabled, mine) = (u["admin"] == true, u["disabled"] == true, email == me);
+        let (seat, disabled, mine) = (Seat::of(u), u["disabled"] == true, email == me);
         widgets::separator(ui);
         ui.horizontal(|ui| {
             ui.set_width(width);
@@ -947,7 +1154,7 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
                 if mine {
                     // Your own account: another admin changes it (no menu, no dropdown).
                     ui.add_space(28.0);
-                    ui.label(RichText::new(role(admin)).font(regular(11.0)).color(t.text_secondary))
+                    ui.label(RichText::new(seat.label()).font(regular(11.0)).color(t.text_secondary))
                         .on_hover_text(tr("Your own account: another admin changes it."));
                     return;
                 }
@@ -963,8 +1170,8 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
                         ui.close();
                     }
                 });
-                if let Some(a) = role_dropdown(ui, admin, name) {
-                    *act = Some(AdminAct::SetUser(json!({"id": id, "admin": a})));
+                if let Some(s) = seat_dropdown(ui, seat, name, viewers) {
+                    *act = Some(AdminAct::SetSeat(id, s));
                 }
             });
         });
@@ -993,17 +1200,26 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
 fn invites_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<AdminAct>) {
     crate::settings::heading(ui, t, tr("Invite someone"));
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Role")).font(regular(12.0)).color(t.text_secondary));
-        if let Some(a) = role_dropdown(ui, app.ui.account.invite_admin, tr("the invited person")) {
-            app.ui.account.invite_admin = a;
+        ui.label(RichText::new(tr("Seat")).font(regular(12.0)).color(t.text_secondary));
+        let viewers = seats(app);
+        // A server from before seats has no viewers: its plain invite makes an editor.
+        if !viewers && app.ui.account.invite_seat == Seat::View {
+            app.ui.account.invite_seat = Seat::Edit;
+        }
+        if let Some(s) = seat_dropdown(ui, app.ui.account.invite_seat, tr("the invited person"), viewers) {
+            app.ui.account.invite_seat = s;
         }
         if widgets::button(ui, tr("Make an invite code"), true, true).clicked() {
             *act = Some(AdminAct::Invite);
         }
     });
-    if let Some((code, admin)) = &app.ui.account.invite {
+    if let Some((code, seat)) = &app.ui.account.invite {
         ui.add_space(6.0);
-        let kind = if *admin { tr("an admin account") } else { tr("an account") };
+        let kind = match seat {
+            Seat::Admin => tr("an admin account"),
+            Seat::Edit => tr("an editor's account"),
+            Seat::View => tr("a viewer's account"),
+        };
         widgets::label(ui, &trf("This code makes {kind} once, within 7 days. Send it to them:", &[("kind", &kind)]), t.text_secondary);
         ui.horizontal(|ui| {
             ui.label(RichText::new(code).monospace().color(t.text));

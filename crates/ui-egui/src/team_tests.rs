@@ -369,7 +369,8 @@ fn without_team_mode_new_and_save_are_as_before() {
     assert_eq!(u.app.session.live().status, Status::Off);
     crate::menus::invoke(&mut u.app, "file.save");
     assert_eq!(got.lock().unwrap().len(), 1, "Save downloads the file");
-    assert!(script.lock().unwrap().asked.is_empty(), "nothing was asked of the server");
+    // Home asked for your seat and teams while it showed; the file itself went nowhere.
+    assert_eq!(asked(&script, |r| !matches!(r, AccountReq::Org)), 0, "nothing else was asked of the server");
     let s = texts_now(&mut u);
     click(&mut u, text_center(&s, "Share"));
     let s = texts_now(&mut u);
@@ -397,7 +398,7 @@ fn the_file_panel_names_where_the_file_is_and_says_drafts_only_for_a_draft() {
 fn the_team_section_in_team_mode_has_no_hint_about_sharing_from_this_computer() {
     let (mut u, _, _) = browser(true);
     u.app.ui.home = true;
-    u.app.ui.home_view.section = crate::home::Section::Team;
+    u.app.ui.home_view.section = crate::home::Section::Shared;
     u.frame(vec![]);
     let s = texts_now(&mut u);
     assert!(has_text(&s, "Team files"), "the section shows");
@@ -442,7 +443,7 @@ fn team_recents_show_with_the_other_recent_files_and_open_under_your_account() {
     }
     assert!(u.app.ui.live.home_join.is_some(), "its join started");
     // Coming back to Recents (from another section, or to Home) asks again.
-    u.app.ui.home_view.section = crate::home::Section::Team;
+    u.app.ui.home_view.section = crate::home::Section::Shared;
     u.frame(vec![]);
     recents_now(&mut u);
     assert_eq!(asked(&script, asks_recents), 2);
@@ -480,7 +481,7 @@ fn drafts_and_team_ask_for_the_files_again_when_the_other_shows() {
     u.frame(vec![]);
     let first = asked(&script, files);
     assert!(first >= 1, "Drafts asked for the files");
-    u.app.ui.home_view.section = crate::home::Section::Team;
+    u.app.ui.home_view.section = crate::home::Section::Shared;
     u.frame(vec![]);
     u.frame(vec![]);
     assert!(asked(&script, files) > first, "Team asked again");

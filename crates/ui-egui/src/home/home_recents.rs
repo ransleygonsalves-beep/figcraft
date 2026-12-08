@@ -628,6 +628,8 @@ enum Action {
     Share(TeamEntry, String),
     Rename(TeamEntry, String),
     Delete(TeamEntry, String),
+    /// Into a team (its id), or back to its owner's drafts.
+    Move(TeamEntry, Option<String>),
     Sort(Sort),
     View(View),
 }
@@ -668,8 +670,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, t: &Tokens, title: &str, files: Vec<S
     let (view, sort) = (View::of(&app.session.prefs), Sort::of(&app.session.prefs));
     let files = sorted(files, sort);
     // A selected file a search hides stays selected for when it shows again.
-    // An admin manages every file of the team's server; others, their own.
-    let admin = crate::accounts::me(app).is_some_and(|(_, _, admin)| admin);
+    let rights = Rights::of(app);
     let state = &mut app.ui.home_view.recents;
     let with_created = files.iter().any(|f| f.stat.is_some_and(|s| s.created.is_some()));
     let mut action = toolbar(ui, t, title, view, sort, with_created);
@@ -678,8 +679,8 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, t: &Tokens, title: &str, files: Vec<S
         widgets::label(ui, empty, t.text_secondary);
     }
     let chosen = match view {
-        View::Grid => grid(ui, t, state, &files, (now, time, reduce_motion), admin),
-        View::List => list(ui, t, state, &files, (now, sort, with_created), admin),
+        View::Grid => grid(ui, t, state, &files, (now, time, reduce_motion), &rights),
+        View::List => list(ui, t, state, &files, (now, sort, with_created), &rights),
     };
     action = action.or(chosen);
     match action {
@@ -703,6 +704,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, t: &Tokens, title: &str, files: Vec<S
         Some(Action::Share(e, name)) => crate::accounts::open_share(app, ui.ctx(), &e.file, &name),
         Some(Action::Rename(e, name)) => crate::accounts::ask_rename(app, &e.file, &name),
         Some(Action::Delete(e, name)) => crate::accounts::ask_delete(app, &e.file, &name),
+        Some(Action::Move(e, team)) => crate::accounts::move_file(app, ui.ctx(), &e.file, team),
         Some(Action::Sort(sort)) => {
             sort.store(&mut app.session.prefs);
             app.services.save_prefs(&mut app.session.prefs);
@@ -772,7 +774,7 @@ fn card_id(path: &str) -> Id {
 
 /// Clicks, keys and the context menu on a card or row: a click selects, a double-click or Enter
 /// opens, a right-click selects and offers the menu.
-fn interact(ui: &Ui, resp: &Response, recents: &mut Recents, file: &Shown, admin: bool) -> Option<Action> {
+fn interact(ui: &Ui, t: &Tokens, resp: &Response, recents: &mut Recents, file: &Shown, rights: &Rights) -> Option<Action> {
     let mut action = None;
     if resp.gained_focus() {
         recents.selected = Some(file.path.clone());
@@ -792,15 +794,50 @@ fn interact(ui: &Ui, resp: &Response, recents: &mut Recents, file: &Shown, admin
         resp.request_focus();
     }
     crate::right::context_popup(resp).show(|ui| {
-        if let Some(a) = menu(ui, file, admin) {
+        if let Some(a) = menu(ui, t, file, rights) {
             action = Some(a);
         }
     });
     action
 }
 
+/// What you may do to the team's server's files.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Rights {
+    /// An admin manages every file; others, their own.
+    admin: bool,
+    /// Your seat and teams, when the server has them and your seat lets you move files.
+    org: Option<crate::accounts::Org>,
+}
+
+impl Rights {
+    fn of(app: &FigApp) -> Rights {
+        let org = app.ui.account.org.clone().filter(|o| o.supported && o.edits());
+        Rights { admin: crate::accounts::admin(app), org }
+    }
+
+    /// Where `e` (a file you manage) may move: back to drafts when it is in a team, and the other
+    /// teams you are in (every team for an admin): (team id or `None` for drafts, label).
+    fn moves(&self, e: &TeamEntry) -> Vec<(Option<String>, String)> {
+        let Some(org) = &self.org else { return Vec::new() };
+        let now = org.team_of(&e.file);
+        let mut out = Vec::new();
+        if now.is_some() {
+            out.push((None, tr("Drafts").to_string()));
+        }
+        for team in &org.teams {
+            let (Some(id), Some(name)) = (team["id"].as_str(), team["name"].as_str()) else { continue };
+            if Some(id) != now && (self.admin || team["member"] == true) {
+                out.push((Some(id.to_string()), name.to_string()));
+            }
+        }
+        out
+    }
+}
+
 /// What a file's menu (right-click or ⋯) offers; what was chosen.
-fn menu(ui: &mut Ui, file: &Shown, admin: bool) -> Option<Action> {
+fn menu(ui: &mut Ui, t: &Tokens, file: &Shown, rights: &Rights) -> Option<Action> {
+    let admin = rights.admin;
     let mut action = None;
     if crate::right::menu_item(ui, tr("Open"), "") {
         action = Some(Action::Open(file.clone()));
@@ -818,6 +855,22 @@ fn menu(ui: &mut Ui, file: &Shown, admin: bool) -> Option<Action> {
                 if crate::right::menu_item(ui, tr("Rename…"), "") {
                     action = Some(Action::Rename(e.clone(), file.name.clone()));
                     ui.close();
+                }
+                let moves = rights.moves(e);
+                if !moves.is_empty() {
+                    let picked = crate::menus::submenu(ui, &format!("home_move/{}", e.file), tr("Move to"), t, |ui| {
+                        let mut picked = None;
+                        for (team, label) in moves {
+                            if crate::right::menu_item(ui, &label, "") {
+                                picked = Some(team);
+                            }
+                        }
+                        picked
+                    });
+                    if let Some(team) = picked {
+                        action = Some(Action::Move(e.clone(), team));
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 if crate::right::menu_item(ui, tr("Delete…"), "") {
@@ -843,7 +896,7 @@ fn menu(ui: &mut Ui, file: &Shown, admin: bool) -> Option<Action> {
 
 /// The ⋯ button in `r` (shown while the card or row is hovered or selected, or the menu is open):
 /// the file's menu.
-fn kebab(ui: &mut Ui, t: &Tokens, r: Rect, file: &Shown, admin: bool, shown: bool) -> Option<Action> {
+fn kebab(ui: &mut Ui, t: &Tokens, r: Rect, file: &Shown, rights: &Rights, shown: bool) -> Option<Action> {
     let resp = ui.interact(r, card_id(&file.path).with("more"), Sense::click());
     let name = trf("Actions for {name}", &[("name", &file.name)]);
     a11y::menu_button(&resp, &name, a11y::menu_open(&resp));
@@ -855,7 +908,7 @@ fn kebab(ui: &mut Ui, t: &Tokens, r: Rect, file: &Shown, admin: bool, shown: boo
         icons::paint(ui.painter(), widgets::icon_glyph_rect(r), Icon::Dots, t.icon);
     }
     let resp = resp.on_hover_text(&name);
-    crate::right::menu_popup(&resp).width(200.0).show(|ui| action = menu(ui, file, admin));
+    crate::right::menu_popup(&resp).width(200.0).show(|ui| action = menu(ui, t, file, rights));
     action
 }
 
@@ -935,7 +988,7 @@ fn grid(
     recents: &mut Recents,
     files: &[Shown],
     (now, time, reduce_motion): (u64, f64, bool),
-    admin: bool,
+    rights: &Rights,
 ) -> Option<Action> {
     let (columns, card_w) = grid_columns(ui.available_width());
     let (picture_h, card_h) = card_heights(card_w);
@@ -951,7 +1004,7 @@ fn grid(
             let visible = ui.is_rect_visible(rect);
             let picture = recents.picture(&file.path, visible, time);
             let selected = recents.selected.as_deref() == Some(file.path.as_str());
-            if let Some(a) = interact(ui, &resp, recents, file, admin) {
+            if let Some(a) = interact(ui, t, &resp, recents, file, rights) {
                 action = Some(a);
             }
             if !visible {
@@ -966,7 +1019,7 @@ fn grid(
             fading |= alpha < 1.0;
             card(CardPaint { ui, tokens: t, rect, picture_h, response: &resp, selected, file, stat, picture, alpha, now });
             // Over the card, so it takes its own clicks.
-            if let Some(a) = kebab(ui, t, more, file, admin, selected || resp.hovered()) {
+            if let Some(a) = kebab(ui, t, more, file, rights, selected || resp.hovered()) {
                 action = Some(a);
             }
         }
@@ -1058,7 +1111,7 @@ fn list(
     recents: &mut Recents,
     files: &[Shown],
     (now, sort, with_created): (u64, Sort, bool),
-    admin: bool,
+    rights: &Rights,
 ) -> Option<Action> {
     // The ⋯ buttons' column at the right end.
     const MORE_W: f32 = 36.0;
@@ -1105,7 +1158,7 @@ fn list(
         let resp = ui.interact(r, card_id(&file.path), Sense::click());
         a11y::named_button(&resp, &spoken(file, now));
         let resp = resp.on_hover_text(file.tip());
-        if let Some(a) = interact(ui, &resp, recents, file, admin) {
+        if let Some(a) = interact(ui, t, &resp, recents, file, rights) {
             action = Some(a);
         }
         if !ui.is_rect_visible(r) {
@@ -1158,7 +1211,7 @@ fn list(
             );
         }
         p.line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.border.gamma_multiply(0.6)));
-        if let Some(a) = kebab(ui, t, more, file, admin, selected || resp.hovered()) {
+        if let Some(a) = kebab(ui, t, more, file, rights, selected || resp.hovered()) {
             action = Some(a);
         }
     }

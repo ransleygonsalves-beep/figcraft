@@ -404,7 +404,8 @@ fn prefs_switch(ui: &mut egui::Ui, t: &Tokens, label: &str, note: Option<&str>, 
     flipped
 }
 
-/// Preferences ▸ General: how the app looks, your name, files and sharing.
+/// Preferences ▸ General: how the app looks, and files and sharing. Your name and your team's
+/// server are in Home ▸ Settings.
 fn prefs_general(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
     let prefs = app.session.prefs.clone();
     prefs_heading(ui, t, tr("Appearance"));
@@ -457,11 +458,6 @@ fn prefs_general(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
         app.run("pref.reduceMotion", json!({}));
     }
 
-    prefs_heading(ui, t, tr("Profile"));
-    prefs_row(ui, t, tr("Your name"), Some(tr("Shown to others in shared files and comments.")), |ui| {
-        crate::live::name_field(app, ui, egui::Id::unique("pref_user_name"), PREFS_CONTROL_W);
-    });
-
     prefs_heading(ui, t, tr("Files and sharing"));
     // The browser has no files to save to.
     if !cfg!(target_arch = "wasm32") && prefs_switch(ui, t, tr("Save files automatically"), None, prefs.auto_save) {
@@ -479,21 +475,6 @@ fn prefs_general(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
     {
         app.run("collab.registerLinks", json!({"on": !on}));
     }
-    let off = prefs.publish_server.is_empty().then(|| tr("Online sharing is off: files are shared on the local network only."));
-    prefs_row(ui, t, tr("Server for online sharing"), off, |ui| {
-        // Where Share ▸ Online keeps files and join codes are asked; no key here (preferences are
-        // saved as text).
-        let usual = prefs.publish_server == figcraft_engine::live::DEFAULT_SERVER;
-        if crate::widgets::button(ui, tr("Reset"), false, !usual).on_hover_text(tr("Back to the FigCraft server")).clicked() {
-            app.run("pref.publishServer", json!({}));
-        }
-        let name = tr("Server for online sharing");
-        if let Some(url) =
-            crate::widgets::text_field_named(ui, egui::Id::unique("pref_publish_server"), &prefs.publish_server, PREFS_CONTROL_W - 64.0, name)
-        {
-            app.run("pref.publishServer", json!({"url": url}));
-        }
-    });
 }
 
 /// Preferences ▸ Editing: tools and layers, zoom, and the nudge steps.

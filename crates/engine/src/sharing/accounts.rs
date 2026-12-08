@@ -357,12 +357,24 @@ fn account_id(cmd: &str, p: &Value, key: &str) -> Result<u64> {
     num(p, key).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64).ok_or_else(|| bad(cmd, format!("`{key}` is an account's id")))
 }
 
+/// Your seat and teams, each with the ids of its files (one more batch of asks, so Home can tell
+/// your drafts and the files shared with you from the teams' files).
 fn org(s: &mut Session, p: &Value) -> Result<Value> {
     let (server, replies) = as_me(s, "account.org", p, vec![AccountReq::Org])?;
     let Some(AccountReply::Org { seat, teams }) = replies.first() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
-    Ok(json!({"server": server, "seat": seat.id(), "teams": teams.iter().map(team_json).collect::<Vec<_>>()}))
+    let mut out: Vec<Value> = teams.iter().map(team_json).collect();
+    if !teams.is_empty() {
+        let asks = teams.iter().map(|t| AccountReq::TeamFiles { team: t.id.clone() }).collect();
+        let (_, lists) = as_me(s, "account.org", &json!({"server": server}), asks)?;
+        for (t, reply) in out.iter_mut().zip(&lists) {
+            if let AccountReply::Files(files) = reply {
+                t["files"] = json!(files.iter().map(|f| f.file.clone()).collect::<Vec<_>>());
+            }
+        }
+    }
+    Ok(json!({"server": server, "seat": seat.id(), "teams": out}))
 }
 
 /// The accounts a request lists (`account.orgUsers`, `account.teamMembers`).
@@ -822,7 +834,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.org",
             "Your seat and teams",
-            "{server?}  your seat on the server (view: views and comments; edit: edits and makes files; admin: also manages people, teams and every file) and the teams you are in (an admin: every team): {server, seat, teams: [{id, name, members, member}]}",
+            "{server?}  your seat on the server (view: views and comments; edit: edits and makes files; admin: also manages people, teams and every file) and the teams you are in (an admin: every team), with their files' ids: {server, seat, teams: [{id, name, members, member, files: [id]}]}",
             false,
             org
         ),

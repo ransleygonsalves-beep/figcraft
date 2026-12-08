@@ -90,7 +90,7 @@ pub(crate) fn open(app: &mut FigApp, f: &OnlineFile) {
     }
 }
 
-/// The Team section of the home screen, in `main`: one scrolling page.
+/// Shared with you, on the home screen, in `main`: one scrolling page.
 pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
     let ctx = ui.ctx().clone();
     // Shown again after something else was: ask the servers.
@@ -98,7 +98,7 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
     if app.ui.online.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame) {
         refresh(app, &ctx);
     }
-    ui.painter().text(main.min, Align2::LEFT_TOP, tr("Team"), semibold(18.0), t.text);
+    ui.painter().text(main.min, Align2::LEFT_TOP, tr("Shared with you"), semibold(18.0), t.text);
     let body = Rect::from_min_max(pos2(main.min.x, main.min.y + 40.0), main.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         egui::ScrollArea::vertical().id_salt("home_team").auto_shrink([false, false]).show(ui, |ui| {
@@ -108,11 +108,19 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
                 ui.set_max_width(720.0);
                 crate::accounts::section(app, ui, t);
             });
-            // The files shared among the team (yours too once you share them).
+            // With teams, others' files shared with you outside your teams (a team's files are on its
+            // page); on a server from before teams, every shared file, yours too.
             if let Some(files) = crate::accounts::team_files(app, &ctx, "team") {
-                let shared: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(|e| e.shared != Some(false))).collect();
+                let org = crate::accounts::org(app, &ctx).filter(|o| o.supported);
+                let listed = |e: &crate::home_recents::TeamEntry| match &org {
+                    Some(org) => !e.owner && org.team_of(&e.file).is_none(),
+                    None => e.shared != Some(false),
+                };
+                let shared: Vec<_> = files.into_iter().filter(|f| f.team.as_ref().is_some_and(listed)).collect();
                 let empty = if crate::accounts::asking(app) {
                     tr("Asking the server…")
+                } else if org.is_some() {
+                    tr("Nothing is shared with you yet. Files people share with your email are listed here; your teams' files are on their pages.")
                 } else {
                     tr("Nothing is shared with you yet. Files people share with your email, and your files once you share them, are listed here.")
                 };
@@ -456,7 +464,7 @@ pub fn inspect(app: &FigApp) -> Value {
         TeamList::Offline(_) => json!({"state": "offline", "files": []}),
     });
     json!({
-        "open": app.ui.home_view.section == crate::home::Section::Team,
+        "open": app.ui.home_view.section == crate::home::Section::Shared,
         "files": files,
         "team": team,
         "checking": app.session.waiting_for(FILES),
