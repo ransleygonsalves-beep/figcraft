@@ -386,7 +386,7 @@ password.
   **Admin** ▸ People. Accounts made before seats existed are editors. A seat caps everything: a
   viewer can't edit even a file shared with them for editing.
 - **Teams.** A server holds any number of teams (up to 500). Only admins make, rename and delete
-  them and choose who is in them (Home sidebar ▸ Teams ▸ **+**, then the team's **Members** tab).
+  them and choose who is in them (Home sidebar ▸ Teams ▸ **+**, then **Members…** on the ⋯ beside the team's name).
   A team's members edit every file in it (up to their seat). A file's owner or an admin puts it
   in a team with **Move to** on its menu, and back in its owner's **Drafts** the same way; deleting a
   team sends its files back to their owners' drafts. Home ▸ **Shared with you** lists the files

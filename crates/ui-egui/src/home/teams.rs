@@ -1,6 +1,7 @@
-//! Teams on your team's server: the Teams list in the Home sidebar (with New team for admins), and
-//! a team's page with its files and its members. Only admins make, rename and delete teams and
-//! choose who is in them; a team's members edit its files. Everything is asked of the server in
+//! Teams on your team's server: the Teams list in the Home sidebar (with New team for admins), a
+//! team's page with its files, and its Members window (from the ⋯ beside its name). Only admins
+//! make, rename and delete teams and choose who is in them; a team's members edit its files. Seats
+//! are changed in one place, Settings ▸ Admin ▸ People: the Members window only shows them. Everything is asked of the server in
 //! the background (`account.org`, `account.teamMembers`, …); a server from before teams shows none.
 
 use egui::{Align2, CornerRadius, Id, Rect, RichText, Sense, Ui, pos2, vec2};
@@ -14,22 +15,11 @@ use crate::icons::{self, Icon};
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets;
 
-/// A tab of a team's page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Files,
-    Members,
-}
-
 /// What a team's page remembers.
 #[derive(Default)]
 pub struct PageUi {
-    pub tab: Tab,
-    /// The frame the page last drew in, and the team and tab that last asked the server: shown
-    /// again after a gap, or for another team or tab, it asks again.
-    drawn: Option<u64>,
-    asked: Option<(String, Tab)>,
+    /// The team whose Members window is open: its id and name.
+    pub members: Option<(String, String)>,
 }
 
 /// The teams the sidebar lists: those you are in (every team for an admin), as (id, name).
@@ -114,52 +104,32 @@ pub fn page(app: &mut FigApp, ui: &mut Ui, main: Rect, t: &Tokens) {
         ui.painter().text(main.min, Align2::LEFT_TOP, text, regular(12.0), t.text_secondary);
         return;
     };
-    let admin = crate::accounts::admin(app);
-    let frame = ctx.cumulative_frame_nr();
-    let p = &mut app.ui.home_view.team_page;
-    let gap = p.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
-    let now = (team.clone(), p.tab);
-    if gap || p.asked.as_ref() != Some(&now) {
-        p.asked = Some(now);
-        if p.tab == Tab::Members {
-            ask_members(app, &ctx, &team, admin);
-        }
-    }
     let title = ui.painter().text(main.min, Align2::LEFT_TOP, &name, semibold(18.0), t.text);
-    if admin {
-        let more = Rect::from_min_size(pos2(title.max.x + 8.0, main.min.y - 1.0), vec2(24.0, 24.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(more), |ui| team_menu(app, ui, &team, &name));
-    }
-    let body = Rect::from_min_max(pos2(main.min.x, main.min.y + 40.0), main.max);
+    let more = Rect::from_min_size(pos2(title.max.x + 8.0, main.min.y - 1.0), vec2(24.0, 24.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(more), |ui| team_menu(app, ui, &team, &name));
+    let body = Rect::from_min_max(pos2(main.min.x, main.min.y + 12.0), main.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        let labels = [tr("Files"), tr("Members")];
-        let current = usize::from(app.ui.home_view.team_page.tab == Tab::Members);
-        let picked = ui.scope(|ui| {
-            ui.set_max_width(140.0 * labels.len() as f32);
-            widgets::segmented_text(ui, &labels, current)
-        });
-        if let Some(i) = picked.inner {
-            app.ui.home_view.team_page.tab = if i == 1 { Tab::Members } else { Tab::Files };
-        }
         egui::ScrollArea::vertical().id_salt(("home_team_page", &team)).auto_shrink([false, false]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            match app.ui.home_view.team_page.tab {
-                Tab::Files => files(app, ui, t, &team),
-                Tab::Members => {
-                    ui.add_space(16.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.set_max_width(720.0);
-                    members(app, ui, t, &team, admin);
-                }
-            }
+            files(app, ui, t, &team);
         });
     });
 }
 
-/// The ⋯ menu beside a team's name (admins): Rename team… and Delete team….
+/// The ⋯ menu beside a team's name: Members… for everyone, and Rename team… and Delete team… for
+/// admins.
 fn team_menu(app: &mut FigApp, ui: &mut Ui, team: &str, name: &str) {
+    let admin = crate::accounts::admin(app);
     let more = icons::button(ui, Icon::Dots, 24.0, false, &trf("Actions for {name}", &[("name", &name)]));
+    let mut members = false;
     crate::right::menu_popup(&more).width(200.0).show(|ui| {
+        if crate::right::menu_item(ui, tr("Members…"), "") {
+            members = true;
+            ui.close();
+        }
+        if !admin {
+            return;
+        }
         if crate::right::menu_item(ui, tr("Rename team…"), "") {
             app.ui.account.renaming_team = Some((team.to_string(), name.to_string()));
             ui.close();
@@ -170,6 +140,16 @@ fn team_menu(app: &mut FigApp, ui: &mut Ui, team: &str, name: &str) {
             ui.close();
         }
     });
+    if members {
+        open_members(app, ui.ctx(), team, name);
+    }
+}
+
+/// Open team `team`'s Members window, asking the server for them.
+pub fn open_members(app: &mut FigApp, ctx: &egui::Context, team: &str, name: &str) {
+    app.ui.home_view.team_page.members = Some((team.to_string(), name.to_string()));
+    let admin = crate::accounts::admin(app);
+    ask_members(app, ctx, team, admin);
 }
 
 /// A team's files: those of the server's list that are in it.
@@ -212,24 +192,15 @@ fn ask_members(app: &mut FigApp, ctx: &egui::Context, team: &str, admin: bool) {
     }
 }
 
-/// What an admin changes on a member's row.
-enum Change {
-    /// Add (`true`) or take out of the team.
-    Member(u64, bool),
-    /// Their seat, on the whole server.
-    Seat(u64, Seat),
-}
-
-/// A team's members, a row each. An admin adds people from everyone on the server, takes them out
-/// (⋯) and sets their seat (a seat is theirs on the whole server; their own seat another admin
-/// changes).
-fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
+/// A team's members, a row each with their seat. An admin adds people from everyone on the server
+/// and takes them out (⋯); seats are changed in Settings ▸ Admin ▸ People (`people` is then set).
+fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, people: &mut bool) {
+    let admin = crate::accounts::admin(app);
     let list = match &app.ui.account.team_members {
         Some((id, Some(list))) if id == team => list.clone(),
         _ => return widgets::label(ui, tr("Asking the server…"), t.text_secondary),
     };
-    let me = crate::accounts::me(app).map(|(_, email, _)| email).unwrap_or_default();
-    let mut change: Option<Change> = None;
+    let mut change: Option<(u64, bool)> = None;
     if admin {
         add_row(app, ui, t, &list, &mut change);
         ui.add_space(8.0);
@@ -238,7 +209,12 @@ fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
     note(ui, &trf("In this team: {count}", &[("count", &list.len())]));
     note(ui, tr("Members edit the team's files, except viewers, who view and comment."));
     if admin {
-        note(ui, tr("A seat is someone's on the whole server: changing it here changes it everywhere."));
+        ui.horizontal(|ui| {
+            note(ui, tr("Seats are changed for the whole server in Settings."));
+            if widgets::button(ui, tr("Change seats…"), false, true).clicked() {
+                *people = true;
+            }
+        });
     }
     if list.is_empty() {
         ui.add_space(4.0);
@@ -256,36 +232,27 @@ fn members(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &str, admin: bool) {
                 note(ui, email);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let seat = Seat::of(u);
-                if !admin {
-                    note(ui, seat.label());
-                    return;
+                if admin {
+                    let more = icons::button(ui, Icon::Dots, 24.0, false, &trf("Actions for {name}", &[("name", &name)]));
+                    crate::right::menu_popup(&more).width(200.0).show(|ui| {
+                        if crate::right::menu_item(ui, tr("Remove from team"), "") {
+                            change = Some((id, false));
+                            ui.close();
+                        }
+                    });
                 }
-                let more = icons::button(ui, Icon::Dots, 24.0, false, &trf("Actions for {name}", &[("name", &name)]));
-                crate::right::menu_popup(&more).width(200.0).show(|ui| {
-                    if crate::right::menu_item(ui, tr("Remove from team"), "") {
-                        change = Some(Change::Member(id, false));
-                        ui.close();
-                    }
-                });
-                if email == me {
-                    note(ui, seat.label()).on_hover_text(tr("Your own account: another admin changes it."));
-                } else if let Some(s) = crate::accounts::seat_dropdown(ui, seat, name, true) {
-                    change = Some(Change::Seat(id, s));
-                }
+                note(ui, Seat::of(u).label());
             });
         });
     }
-    let ctx = ui.ctx().clone();
-    match change {
-        Some(Change::Member(id, member)) => set_member(app, &ctx, team, id, member),
-        Some(Change::Seat(id, seat)) => set_seat(app, &ctx, team, id, seat),
-        None => {}
+    if let Some((id, member)) = change {
+        let ctx = ui.ctx().clone();
+        set_member(app, &ctx, team, id, member);
     }
 }
 
 /// Add people (admins): a dropdown of everyone on the server who isn't in the team.
-fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut Option<Change>) {
+fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut Option<(u64, bool)>) {
     let others: Vec<&Value> =
         app.ui.account.org_users.iter().flatten().filter(|u| u["disabled"] != true && !list.iter().any(|m| m["id"] == u["id"])).collect();
     ui.horizontal(|ui| {
@@ -297,7 +264,7 @@ fn add_row(app: &FigApp, ui: &mut Ui, t: &Tokens, list: &[Value], change: &mut O
             for u in &others {
                 let label = format!("{} · {}", u["name"].as_str().unwrap_or_default(), u["email"].as_str().unwrap_or_default());
                 if crate::right::menu_item(ui, &label, "") {
-                    *change = u["id"].as_u64().map(|id| Change::Member(id, true));
+                    *change = u["id"].as_u64().map(|id| (id, true));
                     ui.close();
                 }
             }
@@ -319,25 +286,43 @@ fn set_member(app: &mut FigApp, ctx: &egui::Context, team: &str, id: u64, member
     );
 }
 
-fn set_seat(app: &mut FigApp, ctx: &egui::Context, team: &str, id: u64, seat: Seat) {
-    let server = app.session.prefs.publish_server.trim().to_string();
-    let again = team.to_string();
-    app.run_background(
-        ctx,
-        "account.setSeat",
-        json!({"server": server, "id": id, "seat": seat.id()}),
-        Box::new(move |app, ctx, _| ask_members(app, ctx, &again, true)),
-    );
-}
-
-/// The team windows: New team, Rename team and Delete team.
+/// The team windows: Members, New team, Rename team and Delete team.
 pub fn windows(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
+    members_dialog(app, ctx, t);
     new_dialog(app, ctx);
     rename_dialog(app, ctx);
     delete_dialog(app, ctx, t);
 }
 
 const FIELD_W: f32 = 280.0;
+
+/// The Members window of a team: its members (an admin adds and removes them), Close.
+fn members_dialog(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
+    let Some((team, name)) = app.ui.home_view.team_page.members.clone() else { return };
+    let (mut open, mut close, mut people) = (true, false, false);
+    let title = trf("Members of {team}", &[("team", &name)]);
+    crate::dialogs::window(&title, ctx).open(&mut open).show(ctx, |ui| {
+        ui.set_width(MEMBERS_W);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        egui::ScrollArea::vertical().id_salt(("team_members", &team)).max_height(420.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            members(app, ui, t, &team, &mut people);
+        });
+        ui.add_space(8.0);
+        close = widgets::button(ui, tr("Close"), false, true).clicked();
+    });
+    if people {
+        // Seats live in one place: Settings ▸ Admin ▸ People.
+        let view = &mut app.ui.home_view;
+        (view.section, view.settings.tab) = (super::Section::Settings, crate::settings::Tab::Admin);
+        app.ui.account.admin_tab = 0;
+    }
+    if !open || close || people {
+        app.ui.home_view.team_page.members = None;
+    }
+}
+
+const MEMBERS_W: f32 = 460.0;
 
 /// A window with a name field, an OK button and Cancel: the name to use once OK (or Enter) is
 /// pressed, else the name typed while it stays open (`None` once closed).

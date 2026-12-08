@@ -917,3 +917,40 @@ fn teams_split_drafts_team_pages_and_shared_with_you() {
     crate::accounts::test_org(&mut u.app, Seat::View, vec![team]);
     assert!(!look(&mut u).0, "a viewer moves nothing");
 }
+
+/// A team's ⋯ menu opens its Members window for everyone (Rename and Delete only for admins). The
+/// window shows each member's seat as text: seats are changed in one place, Settings ▸ Admin ▸
+/// People, which its Change seats… button opens for an admin.
+#[test]
+fn a_teams_menu_opens_its_members_and_seats_change_only_in_settings() {
+    use crate::accounts::Seat;
+    let mut u = first_run();
+    crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", Vec::new());
+    let team = json!({"id": "t1", "name": "Design", "members": 1, "member": true, "files": []});
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team]);
+    u.app.ui.home_view.section = Section::TeamPage;
+    u.app.ui.home_view.team = Some("t1".into());
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    u.frame(vec![]);
+    let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+    let b = nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Actions for Design")).and_then(|n| n.bounds()).expect("the team's menu button");
+    click(&mut u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+    let menu = shapes(&mut u);
+    assert!(has_text(&menu, "Members…") && !has_text(&menu, "Rename team…"), "a member sees who is in the team");
+    click(&mut u, text_center(&menu, "Members…"));
+    assert_eq!(u.app.ui.home_view.team_page.members.as_ref().map(|(id, _)| id.as_str()), Some("t1"));
+
+    let dee = json!({"id": 3, "email": "dee@example.com", "name": "Dee", "seat": "view", "disabled": false});
+    u.app.ui.account.team_members = Some(("t1".into(), Some(vec![dee])));
+    u.app.session.prefs.accounts[0].admin = true;
+    u.frame(vec![]);
+    let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+    assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Seat of Dee")), "no seat dropdown here");
+    let s = shapes(&mut u);
+    assert!(has_text(&s, "Members of Design") && has_text(&s, "Dee") && has_text(&s, "Viewer"));
+    click(&mut u, text_center(&s, "Change seats…"));
+    let view = &u.app.ui.home_view;
+    assert_eq!((view.section, view.settings.tab), (Section::Settings, crate::settings::Tab::Admin));
+    assert!(view.team_page.members.is_none(), "the window closed");
+}

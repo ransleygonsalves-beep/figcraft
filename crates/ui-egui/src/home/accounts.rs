@@ -1095,7 +1095,7 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
 
 /// A seat dropdown in a row: `seat` now; the seat picked, when one is. A server from before seats
 /// offers Editor and Admin only (`viewers` false).
-pub(crate) fn seat_dropdown(ui: &mut Ui, seat: Seat, name: &str, viewers: bool) -> Option<Seat> {
+fn seat_dropdown(ui: &mut Ui, seat: Seat, name: &str, viewers: bool) -> Option<Seat> {
     let resp = widgets::dropdown(ui, seat.label(), SEAT_W, None).on_hover_text(trf("Seat of {name}", &[("name", &name)]));
     let mut picked = None;
     crate::right::menu_popup(&resp).width(SEAT_W + 40.0).show(|ui| {
