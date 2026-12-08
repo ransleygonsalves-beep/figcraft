@@ -836,3 +836,35 @@ fn settings_holds_the_account_tools_and_admin_only_for_admins() {
     u.app.session.prefs.accounts[0].admin = true;
     assert!(has_text(&settle(&mut u), "Admin"));
 }
+
+/// Every file card has a ⋯ button with its menu: Share… for a team file, and Rename… and Delete…
+/// only for a file you own (or as an admin), as the server allows.
+#[test]
+fn a_team_files_menu_button_offers_rename_and_delete_only_to_its_owner() {
+    let mut u = first_run();
+    crate::accounts::test_signed_in(
+        &mut u.app,
+        "wss://team.example/",
+        vec![
+            json!({"file": "b", "name": "Brand kit", "access": "edit", "owner": true, "updated": 2, "shared": true}),
+            json!({"file": "c", "name": "Checkout flow", "access": "edit", "owner": false, "updated": 3, "shared": true}),
+        ],
+    );
+    u.app.ui.home_view.section = Section::Team;
+    settle(&mut u);
+    u.ctx.enable_accesskit();
+    let mut menu_of = |name: &str| {
+        u.frame(vec![]);
+        let nodes = u.frame_output(vec![]).platform_output.accesskit_update.expect("an AccessKit update").nodes;
+        let label = format!("Actions for {name}");
+        let b = nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(label.as_str())).and_then(|n| n.bounds()).expect("a menu button");
+        click(&mut u, Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        let s = shapes(&mut u);
+        press(&mut u, Key::Escape);
+        s
+    };
+    let mine = menu_of("Brand kit");
+    assert!(has_text(&mine, "Share…") && has_text(&mine, "Rename…") && has_text(&mine, "Delete…"));
+    let theirs = menu_of("Checkout flow");
+    assert!(has_text(&theirs, "Share…") && !has_text(&theirs, "Rename…") && !has_text(&theirs, "Delete…"));
+}

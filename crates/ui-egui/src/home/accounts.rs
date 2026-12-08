@@ -95,10 +95,10 @@ pub struct AccountUi {
     pub invites: Option<Vec<Value>>,
     /// The server's latest audit events (`None` while asked).
     pub activity: Option<Vec<Value>>,
-    /// A file being renamed in the Files tab: its id and the name typed.
+    /// A file of the team's server being renamed: its id and the name typed.
     pub renaming: Option<(String, String)>,
-    /// A file waiting for its deletion to be confirmed.
-    pub deleting: Option<String>,
+    /// A file of the team's server waiting for its deletion to be confirmed: its id and name.
+    pub deleting: Option<(String, String)>,
     /// Settings ▸ Account ▸ Password, as typed.
     pub password: PasswordForm,
     /// The frame the files were last listed in, and by which section (Drafts or Team): they are
@@ -319,6 +319,62 @@ pub fn sign_in_prompt(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
 pub fn windows(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
     form(app, ctx, t);
     share_dialog(app, ctx, t);
+    rename_dialog(app, ctx);
+    delete_dialog(app, ctx, t);
+}
+
+/// Ask for a new name for `file` (now `name`) on your team's server.
+pub fn ask_rename(app: &mut FigApp, file: &str, name: &str) {
+    app.ui.account.renaming = Some((file.to_string(), name.to_string()));
+}
+
+/// Ask to confirm deleting `file` (named `name`) from your team's server.
+pub fn ask_delete(app: &mut FigApp, file: &str, name: &str) {
+    app.ui.account.deleting = Some((file.to_string(), name.to_string()));
+}
+
+/// The Rename window: the name, Save (or Enter) and Cancel.
+fn rename_dialog(app: &mut FigApp, ctx: &egui::Context) {
+    let Some((file, mut typed)) = app.ui.account.renaming.take() else { return };
+    let (mut open, mut save, mut cancel) = (true, false, false);
+    crate::dialogs::window(tr("Rename file"), ctx).open(&mut open).show(ctx, |ui| {
+        ui.set_width(FIELD_W);
+        let id = Id::unique(("rename_team_file", &file));
+        if let Some(v) = widgets::text_field_named(ui, id, &typed, FIELD_W, tr("File name")) {
+            typed = v;
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            save = widgets::button(ui, tr("Save"), true, !typed.trim().is_empty()).clicked() || (enter && !typed.trim().is_empty());
+            cancel = widgets::button(ui, tr("Cancel"), false, true).clicked();
+        });
+    });
+    if save {
+        admin_act(app, ctx, AdminAct::Rename(file, typed.trim().to_string()));
+    } else if open && !cancel {
+        app.ui.account.renaming = Some((file, typed));
+    }
+}
+
+/// Deleting a file from the server, confirmed: it goes for everyone, with its history.
+fn delete_dialog(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
+    let Some((file, name)) = app.ui.account.deleting.take() else { return };
+    let (mut open, mut delete, mut cancel) = (true, false, false);
+    crate::dialogs::window(tr("Delete file"), ctx).open(&mut open).show(ctx, |ui| {
+        ui.set_width(FIELD_W + 40.0);
+        widgets::label(ui, &trf("Delete {file} for everyone? Its history goes too, and it can't be undone.", &[("file", &name)]), t.text_secondary);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            delete = widgets::button(ui, &trf("Delete {file}", &[("file", &name)]), true, true).clicked();
+            cancel = widgets::button(ui, tr("Cancel"), false, true).clicked();
+        });
+    });
+    if delete {
+        admin_act(app, ctx, AdminAct::Delete(file));
+    } else if open && !cancel {
+        app.ui.account.deleting = Some((file, name));
+    }
 }
 
 /// A tab of Home ▸ Settings shows (first, or again after something else did): ask the server
@@ -830,6 +886,30 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.label(RichText::new(text).font(regular(11.0)).color(t.text_secondary));
 }
 
+/// The roles an admin gives an account, as the role dropdown names them: an editor edits the
+/// files shared with them; an admin also edits every file and manages people.
+fn role(admin: bool) -> &'static str {
+    if admin { tr("Admin") } else { tr("Editor") }
+}
+
+/// A role dropdown in a row: `admin` now; the role picked, when one is.
+fn role_dropdown(ui: &mut Ui, admin: bool, name: &str) -> Option<bool> {
+    let resp = widgets::dropdown(ui, role(admin), ROLE_W, None).on_hover_text(trf("Role of {name}", &[("name", &name)]));
+    let mut picked = None;
+    crate::right::menu_popup(&resp).width(ROLE_W + 40.0).show(|ui| {
+        for a in [false, true] {
+            if crate::right::menu_check(ui, a == admin, role(a), "") {
+                picked = (a != admin).then_some(a);
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
+/// The role dropdown's width.
+const ROLE_W: f32 = 110.0;
+
 fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>, me: &str, act: &mut Option<AdminAct>) {
     let Some(users) = list else { return widgets::label(ui, tr("Asking the server…"), t.text_secondary) };
     if let Some(v) = widgets::text_field(ui, Id::unique("admin_search"), &app.ui.account.search, FIELD_W, tr("Search people")) {
@@ -841,46 +921,53 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
         .filter(|u| q.is_empty() || [&u["name"], &u["email"]].iter().any(|f| f.as_str().is_some_and(|s| s.to_lowercase().contains(&q))))
         .collect();
     note(ui, t, &trf("{shown} of {total} people", &[("shown", &found.len()), ("total", &users.len())]));
-    ui.add_space(4.0);
+    note(ui, t, tr("Editors edit the files shared with them. Admins edit every file and manage people."));
+    ui.add_space(8.0);
+    let width = ui.available_width();
     for u in found {
         let (id, name, email) = (u["id"].as_u64().unwrap_or(0), u["name"].as_str().unwrap_or_default(), u["email"].as_str().unwrap_or_default());
-        let mut tags = Vec::new();
-        if email == me {
-            tags.push(tr("You"));
-        }
-        if u["admin"] == true {
-            tags.push(tr("Admin"));
-        }
-        if u["disabled"] == true {
-            tags.push(tr("Disabled"));
-        }
+        let (admin, disabled, mine) = (u["admin"] == true, u["disabled"] == true, email == me);
+        widgets::separator(ui);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{name} ({email})")).color(t.text));
-            if !tags.is_empty() {
-                note(ui, t, &tags.join(" · "));
-            }
-        });
-        if email == me {
-            note(ui, t, tr("Your own account: another admin changes it."));
-        } else {
-            ui.horizontal(|ui| {
-                let narrow = egui::vec2(120.0, 20.0);
-                ui.allocate_ui(narrow, |ui| {
-                    if widgets::checkbox(ui, u["admin"] == true, tr("Admin")) {
-                        *act = Some(AdminAct::SetUser(json!({"id": id, "admin": u["admin"] != true})));
+            ui.set_width(width);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    let ink = if disabled { t.text_secondary } else { t.text };
+                    ui.label(RichText::new(name).color(ink));
+                    let tags: Vec<&str> =
+                        [(mine, tr("You")), (disabled, tr("Disabled"))].into_iter().filter(|(on, _)| *on).map(|(_, tag)| tag).collect();
+                    if !tags.is_empty() {
+                        note(ui, t, &tags.join(" · "));
                     }
                 });
-                ui.allocate_ui(narrow, |ui| {
-                    if widgets::checkbox(ui, u["disabled"] == true, tr("Disabled")) {
-                        *act = Some(AdminAct::SetUser(json!({"id": id, "disabled": u["disabled"] != true})));
+                note(ui, t, email);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if mine {
+                    // Your own account: another admin changes it (no menu, no dropdown).
+                    ui.add_space(28.0);
+                    ui.label(RichText::new(role(admin)).font(regular(11.0)).color(t.text_secondary))
+                        .on_hover_text(tr("Your own account: another admin changes it."));
+                    return;
+                }
+                let more = crate::icons::button(ui, crate::icons::Icon::Dots, 24.0, false, &trf("Actions for {name}", &[("name", &name)]));
+                crate::right::menu_popup(&more).width(200.0).show(|ui| {
+                    if crate::right::menu_item(ui, tr("Reset password…"), "") {
+                        *act = Some(AdminAct::Reset(id, name.to_string()));
+                        ui.close();
+                    }
+                    let toggle = if disabled { tr("Enable account") } else { tr("Disable account") };
+                    if crate::right::menu_item(ui, toggle, "") {
+                        *act = Some(AdminAct::SetUser(json!({"id": id, "disabled": !disabled})));
+                        ui.close();
                     }
                 });
-                if widgets::button(ui, &trf("Reset password for {name}", &[("name", &name)]), false, true).clicked() {
-                    *act = Some(AdminAct::Reset(id, name.to_string()));
+                if let Some(a) = role_dropdown(ui, admin, name) {
+                    *act = Some(AdminAct::SetUser(json!({"id": id, "admin": a})));
                 }
             });
-        }
-        ui.add_space(6.0);
+        });
     }
     if let Some((name, code)) = &app.ui.account.reset {
         widgets::separator(ui);
@@ -904,13 +991,16 @@ fn people_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, list: Option<&[Value]>,
 }
 
 fn invites_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<AdminAct>) {
-    widgets::label(ui, tr("Invite someone"), t.text);
-    if widgets::checkbox(ui, app.ui.account.invite_admin, tr("Make them an admin")) {
-        app.ui.account.invite_admin = !app.ui.account.invite_admin;
-    }
-    if widgets::button(ui, tr("Make an invite code"), true, true).clicked() {
-        *act = Some(AdminAct::Invite);
-    }
+    crate::settings::heading(ui, t, tr("Invite someone"));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr("Role")).font(regular(12.0)).color(t.text_secondary));
+        if let Some(a) = role_dropdown(ui, app.ui.account.invite_admin, tr("the invited person")) {
+            app.ui.account.invite_admin = a;
+        }
+        if widgets::button(ui, tr("Make an invite code"), true, true).clicked() {
+            *act = Some(AdminAct::Invite);
+        }
+    });
     if let Some((code, admin)) = &app.ui.account.invite {
         ui.add_space(6.0);
         let kind = if *admin { tr("an admin account") } else { tr("an account") };
@@ -954,64 +1044,17 @@ fn invites_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<Admin
     }
 }
 
-fn files_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<AdminAct>) {
+/// Every file on the server as cards (or a table), each with its menu: open, share, rename,
+/// delete.
+fn files_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, _act: &mut Option<AdminAct>) {
     let server = server(app);
-    let files = app.ui.account.files.clone();
-    let Some(files) = files else { return widgets::label(ui, tr("Asking the server…"), t.text_secondary) };
-    note(ui, t, &trn("{n} files on the server", files.len(), &[]));
-    ui.add_space(4.0);
-    for f in &files {
-        let (file, name) = (f["file"].as_str().unwrap_or_default().to_string(), f["name"].as_str().unwrap_or_default().to_string());
-        if let Some(mut typed) = app.ui.account.renaming.as_ref().filter(|(id, _)| *id == file).map(|(_, n)| n.clone()) {
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                if let Some(v) = widgets::text_field_named(ui, Id::unique(("admin_rename", &file)), &typed, FIELD_W, tr("File name")) {
-                    typed = v;
-                }
-                if widgets::button(ui, tr("Save"), true, !typed.trim().is_empty()).clicked() {
-                    *act = Some(AdminAct::Rename(file.clone(), typed.trim().to_string()));
-                }
-                cancel = widgets::button(ui, tr("Cancel"), false, true).clicked();
-            });
-            app.ui.account.renaming = (!cancel).then(|| (file.clone(), typed));
-            continue;
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&name).color(t.text));
-            note(ui, t, &trf("changed {when}", &[("when", &crate::comments::ago_long(f["updated"].as_u64().unwrap_or(0)))]));
-        });
-        if app.ui.account.deleting.as_deref() == Some(file.as_str()) {
-            note(ui, t, &trf("Delete {file} for everyone? Its history goes too, and it can't be undone.", &[("file", &name)]));
-            ui.horizontal(|ui| {
-                if widgets::button(ui, &trf("Delete {file}", &[("file", &name)]), true, true).clicked() {
-                    *act = Some(AdminAct::Delete(file.clone()));
-                }
-                if widgets::button(ui, tr("Cancel"), false, true).clicked() {
-                    app.ui.account.deleting = None;
-                }
-            });
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                if widgets::button(ui, &trf("Open {file}", &[("file", &name)]), false, true).clicked()
-                    && let Some(r) = app.run("account.open", json!({"server": server, "file": file}))
-                {
-                    app.ui.live.home_join = r["session"].as_u64();
-                }
-                if widgets::button(ui, &trf("Share {file}", &[("file", &name)]), false, true).clicked() {
-                    app.ui.account.share =
-                        Some(ShareDialog { file: file.clone(), name: name.clone(), access: "edit".into(), ..ShareDialog::default() });
-                    ask_members(app, &ui.ctx().clone(), &file);
-                }
-                if widgets::button(ui, &trf("Rename {file}", &[("file", &name)]), false, true).clicked() {
-                    app.ui.account.renaming = Some((file.clone(), name.clone()));
-                }
-                if widgets::button(ui, &trf("Delete {file}", &[("file", &name)]), false, true).clicked() {
-                    app.ui.account.deleting = Some(file.clone());
-                }
-            });
-        }
-        ui.add_space(6.0);
-    }
+    let Some(files) = app.ui.account.files.clone() else { return widgets::label(ui, tr("Asking the server…"), t.text_secondary) };
+    let shown: Vec<_> = files.iter().map(|f| super::home_recents::Shown::team(&server, f, f["shared"].as_bool())).collect();
+    let title = trn("{n} files on the server", files.len(), &[]);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        super::home_recents::show(app, ui, t, &title, shown, tr("There are no files on the server yet."));
+    });
 }
 
 fn activity_tab(app: &mut FigApp, ui: &mut Ui, t: &Tokens, act: &mut Option<AdminAct>) {
