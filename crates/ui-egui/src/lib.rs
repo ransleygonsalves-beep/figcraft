@@ -696,9 +696,9 @@ pub struct UiState {
     pub plugin_form: Option<plugins_ui::PluginForm>,
     /// Live sessions: remote cursors as drawn, the Join dialog.
     pub live: live::LiveUi,
-    /// Home ▸ Online.
+    /// Home ▸ Team.
     pub online: online::OnlineUi,
-    /// Home ▸ Online ▸ Your team's server: signing in, the files shared with you, sharing.
+    /// Home ▸ Team ▸ Your team's server: signing in, the files shared with you, sharing.
     pub account: accounts::AccountUi,
     /// Team mode's sign-in screen (the browser build for one team's server).
     pub sign_in: sign_in::SignInUi,

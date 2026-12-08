@@ -168,11 +168,18 @@ fn the_apps_account_commands_sign_in_share_and_open() {
     )
     .unwrap();
     assert_eq!(dee.execute("account.files", &serde_json::json!({"server": url})).unwrap()["files"], serde_json::json!([]));
+    // Shared with no one yet: Ada's draft.
+    let mine = ada.execute("account.files", &serde_json::json!({"server": url})).unwrap();
+    assert_eq!(mine["files"][0]["shared"], false, "{mine}");
     let shared =
         ada.execute("account.share", &serde_json::json!({"server": url, "file": file, "email": "dee@example.com", "access": "comment"})).unwrap();
     assert_eq!(shared["members"].as_array().unwrap().len(), 2, "{shared}");
     let files = dee.execute("account.files", &serde_json::json!({"server": url})).unwrap();
     assert_eq!(files["files"][0]["access"], "comment", "{files}");
+    // Shared now, for its owner and for whoever it was shared with: the team's.
+    assert_eq!(files["files"][0]["shared"], true, "{files}");
+    let mine = ada.execute("account.files", &serde_json::json!({"server": url})).unwrap();
+    assert_eq!(mine["files"][0]["shared"], true, "{mine}");
     dee.execute("account.open", &serde_json::json!({"server": url, "file": file})).unwrap();
     pump(&mut [&mut ada, &mut dee], "Dee in", |s| live(s[1]) && !s[0].live().peers.is_empty());
     assert_eq!(dee.live_summary()["access"], "comment");
@@ -333,6 +340,7 @@ fn agent_tokens_resets_and_the_audit_log_with_accounts_only() {
     figcraft_engine::accounts::use_token(&mut agent.prefs, &url, &token);
     let files = agent.execute("account.files", &json!({})).unwrap();
     assert_eq!(files["files"][0]["access"], "comment", "at most the token's access: {files}");
+    assert!(files["files"][0].get("shared").is_none(), "an agent may not ask who may open a file: the list comes without it: {files}");
     let e = agent.execute("account.share", &json!({"file": file, "email": "ada@example.com", "access": "view"})).unwrap_err().to_string();
     assert!(e.contains("agent's token"), "{e}");
     pump(&mut [&mut ada], "Ada in", |s| live(s[0]));

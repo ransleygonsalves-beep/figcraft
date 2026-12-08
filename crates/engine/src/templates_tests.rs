@@ -161,12 +161,13 @@ fn new_from_template_opens_a_new_unsaved_document_and_leaves_the_others_alone() 
 }
 
 #[test]
-fn without_a_template_the_app_is_asked_to_show_them() {
+fn without_a_template_it_lists_them_and_opens_nothing() {
     let mut s = Session::empty();
     let r = s.execute("file.newFromTemplate", &json!({})).unwrap();
     assert_eq!(r["templates"].as_array().unwrap().len(), TEMPLATES.len());
     assert!(s.docs.is_empty());
-    assert_eq!(s.ui_requests.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["home.templates"]);
+    // The home screen has no templates to show any more: nothing is asked of the app.
+    assert!(s.ui_requests.is_empty());
 }
 
 #[test]

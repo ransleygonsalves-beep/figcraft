@@ -1,4 +1,4 @@
-//! Home ▸ Online in the window: nothing is asked of a server until the section opens, then each
+//! Home ▸ Team in the window: nothing is asked of a server until the section opens, then each
 //! server once; the rows (name, where, shared or not, when opened); a server that can't be
 //! reached; opening a file as its owner (its tab shows when it arrives); the row menu (stop and
 //! start sharing, copy the code and the link, rename, remove with its confirmation, forget); a
@@ -180,10 +180,10 @@ fn harness(records: Vec<Value>) -> (Harness, Shared) {
     (h, script)
 }
 
-/// Open the Online section from the sidebar; what it shows once the servers answered.
+/// Open the Team section from the sidebar; what it shows once the servers answered.
 fn open(h: &mut Harness) -> Vec<Shape> {
     let shapes = h.frames(1);
-    h.click(text_center(&shapes, "Online"));
+    h.click(text_center(&shapes, "Team"));
     h.frames(4)
 }
 
@@ -216,10 +216,10 @@ fn owned_requests(script: &Shared) -> Vec<(String, usize)> {
 fn nothing_is_asked_until_the_section_opens_then_each_server_once() {
     let (mut h, script) = harness(vec![record(SERVER, "a", true), record(OTHER, "b", false), record(SERVER, "c", false)]);
     let shapes = h.frames(2);
-    assert!(has_text(&shapes, "Recents") && has_text(&shapes, "Online") && !has_text(&shapes, "Online files"));
+    assert!(has_text(&shapes, "Recents") && has_text(&shapes, "Team") && !has_text(&shapes, "Published from this computer"));
     assert!(script.lock().unwrap().asked.is_empty(), "the home screen alone asks nothing");
     let shapes = open(&mut h);
-    assert!(has_text(&shapes, "Online files") && !has_text(&shapes, "Open files"));
+    assert!(has_text(&shapes, "Published from this computer") && !has_text(&shapes, "Open files"));
     assert_eq!(owned_requests(&script), [(SERVER.to_string(), 2), (OTHER.to_string(), 1)]);
     for t in ["File a", "File b", "File c", "share.example · Shared · Opened 2026-10-12", "127.0.0.1:47900 · Not shared · Opened 2026-10-12"] {
         assert!(has_text(&shapes, t), "the list shows {t:?}: {:?}", texts(&shapes).iter().map(|t| t.0.clone()).collect::<Vec<_>>());

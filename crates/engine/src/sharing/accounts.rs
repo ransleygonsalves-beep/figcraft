@@ -192,10 +192,25 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"accounts": s.prefs.accounts.iter().map(SignedIn::shown).collect::<Vec<_>>()}))
 }
 
+/// The files you may open, each with `shared` (someone besides its owner may open it) when the
+/// server says who may: Home ▸ Drafts lists your files shared with no one, Team the shared ones.
+/// Who may open each file is asked in one more exchange; an account that may not ask (an agent's
+/// token), or a file gone in between, leaves `shared` out rather than failing the list.
 fn files(s: &mut Session, p: &Value) -> Result<Value> {
     let (server, replies) = as_me(s, "account.files", p, vec![AccountReq::Files])?;
     let Some(AccountReply::Files(files)) = replies.first() else { return Err(EngineError::Other("the server answered something else".into())) };
-    Ok(json!({"server": server, "files": files.iter().map(file_json).collect::<Vec<_>>()}))
+    let mut out: Vec<Value> = files.iter().map(file_json).collect();
+    if !files.is_empty() {
+        let asks = files.iter().map(|f| AccountReq::Members { file: f.file.clone() }).collect();
+        if let Ok((_, members)) = as_me(s, "account.files", &json!({"server": server}), asks) {
+            for (f, reply) in out.iter_mut().zip(&members) {
+                if let AccountReply::Members(list) = reply {
+                    f["shared"] = json!(list.iter().any(|m| !m.owner));
+                }
+            }
+        }
+    }
+    Ok(json!({"server": server, "files": out}))
 }
 
 /// The files you opened lately on the server, last opened first (your own opens only, an admin's
@@ -553,7 +568,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.files",
             "Your files on the server",
-            "{server?}  the files shared with your account (an admin: every file), most recently changed first: {server, files: [{file, name, access (edit|comment|view), owner, updated}]}",
+            "{server?}  the files shared with your account (an admin: every file), most recently changed first: {server, files: [{file, name, access (edit|comment|view), owner, updated, shared? (someone besides its owner may open it; left out when the account may not ask who may, such as an agent)}]}",
             false,
             files
         ),

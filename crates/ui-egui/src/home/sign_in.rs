@@ -2,8 +2,8 @@
 //! (`<meta name="figcraft-sign-in" content="required">`, see `docs/server.md`) shows it in place of
 //! the home screen and the editor until you are signed in to that server. One card signs in, makes
 //! an account with an admin's invite, or sets a new password with a reset code; it sends the same
-//! `account.*` commands as Home ▸ Online ▸ Your team's server ([`crate::accounts::Form`]), and the
-//! server's refusal shows under the fields instead of as a toast. Once signed in, Home ▸ Online
+//! `account.*` commands as Home ▸ Team ▸ Your team's server ([`crate::accounts::Form`]), and the
+//! server's refusal shows under the fields instead of as a toast. Once signed in, Home ▸ Team
 //! shows the team's files; signing out (or a session the server ended) brings the card back.
 //!
 //! The page may brand the card with its own logo and name (`figcraft-brand-logo`,
@@ -548,7 +548,7 @@ fn submit(app: &mut FigApp, ctx: &egui::Context) {
     // The password goes with the request and isn't kept in the card.
     s.form.password.clear();
     let server = s.form.server.trim().to_string();
-    // The server in Preferences is the team's, so Home ▸ Online shows what you signed in to.
+    // The server in Preferences is the team's, so Home ▸ Team shows what you signed in to.
     if !same_server(&app.session.prefs.publish_server, &server) {
         app.run("pref.publishServer", json!({"url": server}));
     }

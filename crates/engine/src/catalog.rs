@@ -26,9 +26,8 @@ pub static MENU: &[MenuItem] = &[
     // File
     m!("File", "New design file", "file.new"),
     m!("File", "New board", "file.newBoard"),
-    // FigCraft's own: boards and starter templates (not counted by `parity`, like the other items
-    // of its own listed in `OWN`).
-    m!("File", "New from template…", "file.newFromTemplate"),
+    // FigCraft's own: boards (not counted by `parity`, like the other items of its own listed in
+    // `OWN`). Starter templates are for agents (`file.newFromTemplate`), not on a menu.
     m!("File", "New window", "window.new"),
     m!("File", "Open…", "file.open"),
     m!("File", "Import from file…", "file.import"),
@@ -308,9 +307,8 @@ pub fn items() -> impl Iterator<Item = &'static MenuItem> {
 }
 
 /// Items of FigCraft's own that the parity count leaves out (as it does the `collab.` ones).
-const OWN: [&str; 9] = [
+const OWN: [&str; 8] = [
     "motion.toggle",
-    "file.newFromTemplate",
     "file.newBoard",
     "help.gettingStarted",
     "text.missingFonts",

@@ -394,10 +394,10 @@ fn the_file_panel_names_where_the_file_is_and_says_drafts_only_for_a_draft() {
 }
 
 #[test]
-fn the_online_section_in_team_mode_has_no_hint_about_sharing_from_this_computer() {
+fn the_team_section_in_team_mode_has_no_hint_about_sharing_from_this_computer() {
     let (mut u, _, _) = browser(true);
     u.app.ui.home = true;
-    u.app.ui.home_view.section = crate::home::Section::Online;
+    u.app.ui.home_view.section = crate::home::Section::Team;
     u.frame(vec![]);
     let s = texts_now(&mut u);
     assert!(has_text(&s, "Your team's server"), "the section shows");
@@ -428,31 +428,35 @@ fn asks_recents(r: &AccountReq) -> bool {
 }
 
 #[test]
-fn team_recents_list_the_files_you_opened_on_the_server_before_the_templates() {
+fn team_recents_show_with_the_other_recent_files_and_open_under_your_account() {
     let (mut u, script, _) = browser(true);
     let s = recents_now(&mut u);
-    assert!(has_text(&s, "On your team's server"));
-    assert!(has_text(&s, "Test-Share"), "the file you opened");
-    assert!(has_text(&s, "Opened 5 minutes ago"));
-    assert!(!has_text(&s, "Start from a template"), "no templates while there are files to reopen");
+    assert!(has_text(&s, "Recent files"));
+    assert!(has_text(&s, "Test-Share"), "the file you opened on the server");
+    assert!(!has_text(&s, "Join with a code") && !has_text(&s, "Start from a template"));
     assert_eq!(asked(&script, asks_recents), 1, "asked once while Home shows");
-    // A row opens the file under your account, as the Online section's do.
+    // A click selects its card, Enter opens the file under your account, as Team's cards do.
     click(&mut u, text_center(&s, "Test-Share"));
+    for pressed in [true, false] {
+        u.frame(vec![Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+    }
     assert!(u.app.ui.live.home_join.is_some(), "its join started");
     // Coming back to Recents (from another section, or to Home) asks again.
-    u.app.ui.home_view.section = crate::home::Section::Online;
+    u.app.ui.home_view.section = crate::home::Section::Team;
     u.frame(vec![]);
     recents_now(&mut u);
     assert_eq!(asked(&script, asks_recents), 2);
 }
 
 #[test]
-fn a_server_that_cant_list_recents_shows_no_error_and_the_templates() {
+fn a_server_that_cant_list_recents_shows_no_error() {
     let (mut u, script, _) = browser(true);
     script.lock().unwrap().old = true;
+    // Asked again of the older server (the first frame already asked the usual one).
+    u.app.ui.account.forget_files();
     let s = recents_now(&mut u);
-    assert!(!has_text(&s, "On your team's server"));
-    assert!(has_text(&s, "Start from a template"), "nothing to reopen: templates instead");
+    assert!(!has_text(&s, "Test-Share"));
+    assert!(has_text(&s, "The files you open, here or on your team's server, show here."), "nothing to reopen yet");
     assert_eq!(toast(&u), "", "no error for an older server");
 }
 
@@ -460,6 +464,24 @@ fn a_server_that_cant_list_recents_shows_no_error_and_the_templates() {
 fn recents_ask_no_server_without_team_mode() {
     let (mut u, script, _) = browser(false);
     let s = recents_now(&mut u);
-    assert!(!has_text(&s, "On your team's server"));
+    assert!(!has_text(&s, "Test-Share"));
     assert_eq!(asked(&script, asks_recents), 0);
+}
+
+/// Drafts and Team list the same files: showing the other one asks the server again, so a file made
+/// or shared meanwhile is where it belongs.
+#[test]
+fn drafts_and_team_ask_for_the_files_again_when_the_other_shows() {
+    let (mut u, script, _) = browser(true);
+    let files = |r: &AccountReq| matches!(r, AccountReq::Files);
+    u.app.ui.home = true;
+    u.app.ui.home_view.section = crate::home::Section::Drafts;
+    u.frame(vec![]);
+    u.frame(vec![]);
+    let first = asked(&script, files);
+    assert!(first >= 1, "Drafts asked for the files");
+    u.app.ui.home_view.section = crate::home::Section::Team;
+    u.frame(vec![]);
+    u.frame(vec![]);
+    assert!(asked(&script, files) > first, "Team asked again");
 }

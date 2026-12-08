@@ -1,4 +1,4 @@
-//! Home ▸ Online ▸ Your team's server: signing in to the server in Preferences with an account
+//! Home ▸ Team ▸ Your team's server: signing in to the server in Preferences with an account
 //! (or making one with an admin's invite), the files shared with you (a row opens one under your
 //! account's name), sharing a file you own with people by email, tokens for agents (an AI
 //! assistant acting for you with limited access), and, for admins, the accounts on the server,
@@ -70,7 +70,7 @@ pub struct ShareDialog {
     pub access: String,
 }
 
-/// UI state of the account part of Home ▸ Online.
+/// UI state of the account part of Home ▸ Team.
 #[derive(Default)]
 pub struct AccountUi {
     /// The files shared with you, as the server last said (`None`: not asked yet).
@@ -101,8 +101,10 @@ pub struct AccountUi {
     pub deleting: Option<String>,
     /// The Change password window.
     pub password: Option<PasswordForm>,
-    /// The frame the section last drew in (it asks for the files again after a gap).
+    /// The frame the files were last listed in, and by which section (Drafts or Team): they are
+    /// asked for again after a gap or when the other section shows them.
     drawn: Option<u64>,
+    drawn_by: Option<&'static str>,
     /// The server (and account) the files were last asked of: another one asks again.
     asked: Option<String>,
     /// The files you opened lately on the team's server, last opened first, for Home ▸ Recents in
@@ -184,68 +186,140 @@ fn refresh_recent(app: &mut FigApp, ctx: &egui::Context, server: &str) {
     );
 }
 
-/// Home ▸ Recents in team mode: the files you opened lately on the team's `server` (yours only),
-/// last opened first, a row each that opens it under your account's name. They are asked once per
-/// server and account, and again each time Home shows. How many are listed (0 until the server
-/// answers).
-pub fn team_recents(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str) -> usize {
-    let ctx = ui.ctx().clone();
-    let frame = ctx.cumulative_frame_nr();
-    let now_for = signed_in(app, server).map(|(_, email, _)| format!("{server} {email}"));
-    let shown_again = app.ui.account.recent_drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
-    if shown_again || now_for != app.ui.account.recent_asked {
-        if now_for != app.ui.account.recent_asked {
-            app.ui.account.recent = None;
-        }
-        refresh_recent(app, &ctx, server);
-    }
-    let files: Vec<Value> = app.ui.account.recent.iter().flatten().take(RECENT_SHOWN).cloned().collect();
-    if files.is_empty() {
-        return 0;
-    }
-    super::subheading(ui, t, tr("On your team's server"));
-    let now = figcraft_engine::cmd::comment::now_secs();
-    let mut open = None;
-    for f in &files {
-        let (file, name) = (f["file"].as_str().unwrap_or_default(), f["name"].as_str().unwrap_or_default());
-        let opened = u64::try_from(f["opened"].as_i64().unwrap_or(0)).unwrap_or(0);
-        let detail = trf("Opened {when}", &[("when", &crate::home_recents::ago(now, opened))]);
-        let row = super::FileRow {
-            mark: Some((crate::icons::Icon::Online, t.icon_secondary)),
-            name,
-            ink: t.text,
-            detail: &detail,
-            detail_size: 11.0,
-            detail_ink: t.text_secondary,
-        };
-        if super::listed(ui, t, ui.scope_id().with(("team_recent", file)), 36.0, &row) {
-            open = Some(file.to_string());
-        }
-    }
-    // As a row of the Online section opens it: under your account's name, its join shown here.
-    if let Some(file) = open
-        && let Some(r) = app.run("account.open", json!({"server": server, "file": file}))
-    {
-        app.ui.live.home_join = r["session"].as_u64();
-    }
-    if let Some(session) = app.ui.live.home_join {
-        crate::live::join_status(app, ui, t, session);
-    }
-    files.len()
+/// Whether lists asked for `asked` ("server email") are `now`'s: the same server and account. An
+/// account whose email the app learns from the server's first answer (a session from a token)
+/// is the same one once it does, so its lists aren't asked for again.
+fn same_account(asked: Option<&str>, now: &str) -> bool {
+    asked.is_some_and(|a| a == now || (a.ends_with(' ') && now.starts_with(a)))
 }
 
-/// The account part of the Online section.
-pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
-    let ctx = ui.ctx().clone();
-    let frame = ctx.cumulative_frame_nr();
+/// Whether a file of the server's list is shared, by its id (`None`: not listed, or the server
+/// didn't say).
+fn shared_of(app: &FigApp, file: &str) -> Option<bool> {
+    app.ui.account.files.iter().flatten().find(|f| f["file"] == file).and_then(|f| f["shared"].as_bool())
+}
+
+/// The files you may open on your team's server, for `section` (Drafts or Team), asked again each
+/// time a section lists them after something else showed (files made or shared meanwhile show):
+/// `None` while you aren't signed in to it (or no server is chosen), else the files the server
+/// listed (empty until it answers).
+pub fn team_files(app: &mut FigApp, ctx: &egui::Context, section: &'static str) -> Option<Vec<super::home_recents::Shown>> {
     let server = server(app);
-    let now_for = signed_in(app, &server).map(|(_, email, _)| format!("{server} {email}"));
-    if app.ui.account.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame) || (now_for.is_some() && now_for != app.ui.account.asked) {
-        if now_for != app.ui.account.asked {
+    signed_in(app, &server)?;
+    let frame = ctx.cumulative_frame_nr();
+    let now_for = signed_in(app, &server).map(|(_, email, _)| format!("{server} {email}")).unwrap_or_default();
+    let same = same_account(app.ui.account.asked.as_deref(), &now_for);
+    let gap = app.ui.account.drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
+    let other = app.ui.account.drawn_by.replace(section) != Some(section);
+    if gap || other || !same {
+        if !same {
             app.ui.account.files = None;
         }
-        refresh(app, &ctx);
+        refresh(app, ctx);
     }
+    Some(app.ui.account.files.iter().flatten().map(|f| super::home_recents::Shown::team(&server, f, None)).collect())
+}
+
+/// The files of your team's server the app already has, without asking it (the Home search).
+pub fn known_files(app: &FigApp) -> Vec<super::home_recents::Shown> {
+    let server = server(app);
+    if signed_in(app, &server).is_none() {
+        return Vec::new();
+    }
+    app.ui.account.files.iter().flatten().map(|f| super::home_recents::Shown::team(&server, f, None)).collect()
+}
+
+/// Tests: signed in to `server` (set as the team's server in Preferences) with `files` as the server
+/// listed them, so nothing is asked of it.
+#[cfg(test)]
+pub fn test_signed_in(app: &mut FigApp, server: &str, files: Vec<Value>) {
+    app.session.prefs.publish_server = server.to_string();
+    app.session.prefs.accounts = vec![figcraft_engine::accounts::SignedIn {
+        server: server.to_string(),
+        token: "test-token".into(),
+        id: 1,
+        email: "ada@example.com".into(),
+        name: "Ada".into(),
+        admin: false,
+    }];
+    app.ui.account.asked = Some(format!("{server} ada@example.com"));
+    app.ui.account.recent_asked = app.ui.account.asked.clone();
+    app.ui.account.files = Some(files);
+    app.ui.account.recent = Some(Vec::new());
+    // As if just drawn: the lists aren't asked for again.
+    app.ui.account.drawn = Some(u64::MAX - 1);
+    app.ui.account.drawn_by = None;
+    app.ui.account.recent_drawn = Some(u64::MAX - 1);
+}
+
+/// Whether the server is still being asked for its files.
+pub fn asking(app: &FigApp) -> bool {
+    app.ui.account.files.is_none() && app.session.waiting_for("account.files")
+}
+
+/// Home ▸ Recents in team mode: the files you opened lately on the team's server (yours only),
+/// asked once per server and account and again each time Home shows. Without team mode Recents
+/// asks no server (Drafts and Team do, when you open them).
+pub fn recent_files(app: &mut FigApp, ctx: &egui::Context) -> Vec<super::home_recents::Shown> {
+    let Some(server) = crate::team::server(app) else { return Vec::new() };
+    let Some((_, email, _)) = signed_in(app, &server) else { return Vec::new() };
+    let frame = ctx.cumulative_frame_nr();
+    let now_for = format!("{server} {email}");
+    let shown_again = app.ui.account.recent_drawn.replace(frame).is_none_or(|d| d.saturating_add(1) < frame);
+    let same = same_account(app.ui.account.recent_asked.as_deref(), &now_for);
+    if shown_again || !same {
+        if !same {
+            app.ui.account.recent = None;
+        }
+        refresh_recent(app, ctx, &server);
+        // Drafts and Team come from the file list: ask it too, so Recents can tell which is which.
+        if app.ui.account.files.is_none() {
+            refresh(app, ctx);
+        }
+    }
+    let files: Vec<Value> = app.ui.account.recent.iter().flatten().take(RECENT_SHOWN).cloned().collect();
+    files.iter().map(|f| super::home_recents::Shown::team(&server, f, shared_of(app, f["file"].as_str().unwrap_or_default()))).collect()
+}
+
+/// Open the Share window for `file` (named `name`) on your team's server, asking who may open it.
+pub fn open_share(app: &mut FigApp, ctx: &egui::Context, file: &str, name: &str) {
+    app.ui.account.share = Some(ShareDialog { file: file.to_string(), name: name.to_string(), access: "edit".into(), ..ShareDialog::default() });
+    ask_members(app, ctx, file);
+}
+
+/// Home ▸ Drafts and Team while you aren't signed in to your team's server: what to do about it.
+pub fn sign_in_prompt(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let server = server(app);
+    if server.is_empty() {
+        widgets::label(ui, tr("Choose your team's server in Preferences, under Server for online sharing, then sign in here."), t.text_secondary);
+        return;
+    }
+    widgets::label(ui, &trf("Sign in to {server} to see your drafts and your team's files.", &[("server", &server_host(&server))]), t.text_secondary);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if widgets::button(ui, tr("Sign in"), true, true).clicked() {
+            app.ui.account.form = Some(Form { server: server.clone(), ..Form::default() });
+        }
+        if widgets::button(ui, tr("I have an invite"), false, true).clicked() {
+            app.ui.account.form = Some(Form { invite: true, server: server.clone(), ..Form::default() });
+        }
+    });
+}
+
+/// The account windows (sign in, Share, Admin, Tokens for agents, Change password), whichever
+/// section of Home opened them.
+pub fn windows(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
+    form(app, ctx, t);
+    share_dialog(app, ctx, t);
+    people(app, ctx, t);
+    agents(app, ctx, t);
+    password(app, ctx, t);
+}
+
+/// The account part of Home ▸ Team: who you are signed in as and what you may do (the files are
+/// listed by the section).
+pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
+    let server = server(app);
     ui.label(RichText::new(tr("Your team's server")).font(semibold(14.0)).color(t.text));
     if server.is_empty() {
         widgets::label(ui, tr("Choose your team's server in Preferences, under Server for online sharing, then sign in here."), t.text_secondary);
@@ -268,11 +342,6 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         }
         Some((name, email, admin)) => signed_in_ui(app, ui, t, &server, (&name, &email, admin)),
     }
-    form(app, &ctx, t);
-    share_dialog(app, &ctx, t);
-    people(app, &ctx, t);
-    agents(app, &ctx, t);
-    password(app, &ctx, t);
 }
 
 fn signed_in_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, (name, email, admin): (&str, &str, bool)) {
@@ -299,19 +368,6 @@ fn signed_in_ui(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, (name, 
             app.run_background(&ctx, "account.signOut", json!({"server": server}), Box::new(|app, _, _| app.ui.account.forget_files()));
         }
     });
-    ui.add_space(4.0);
-    let files = app.ui.account.files.clone();
-    match files {
-        None => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
-        Some(files) if files.is_empty() => {
-            widgets::label(ui, tr("Nothing is shared with you yet. Ask a file's owner to share it with your email."), t.text_secondary)
-        }
-        Some(files) => {
-            for f in &files {
-                file_row(app, ui, t, server, f);
-            }
-        }
-    }
 }
 
 /// What a level of access is called.
@@ -321,27 +377,6 @@ fn level(access: &str) -> String {
         "comment" => tr("Can comment").to_string(),
         _ => tr("Can view").to_string(),
     }
-}
-
-/// One file shared with you: its name and what you may do; Open, and Share for its owner or an admin.
-fn file_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, server: &str, f: &Value) {
-    let (file, name) = (f["file"].as_str().unwrap_or_default().to_string(), f["name"].as_str().unwrap_or_default().to_string());
-    let owner = f["owner"] == true;
-    let admin = signed_in(app, server).is_some_and(|(_, _, a)| a);
-    let what = if owner { tr("Yours").to_string() } else { level(f["access"].as_str().unwrap_or_default()) };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&name).color(t.text));
-        ui.label(RichText::new(what).font(regular(11.0)).color(t.text_secondary));
-        if widgets::button(ui, &trf("Open {file}", &[("file", &name)]), false, true).clicked()
-            && let Some(r) = app.run("account.open", json!({"server": server, "file": file}))
-        {
-            app.ui.live.home_join = r["session"].as_u64();
-        }
-        if (owner || admin) && widgets::button(ui, &trf("Share {file}", &[("file", &name)]), false, true).clicked() {
-            app.ui.account.share = Some(ShareDialog { file: file.clone(), name: name.clone(), access: "edit".into(), ..ShareDialog::default() });
-            ask_members(app, &ui.ctx().clone(), &file);
-        }
-    });
 }
 
 fn ask_members(app: &mut FigApp, ctx: &egui::Context, file: &str) {
@@ -611,8 +646,14 @@ fn share_dialog(app: &mut FigApp, ctx: &egui::Context, t: &Tokens) {
             "account.share",
             params,
             Box::new(|app, _, v| {
+                let members = v["members"].as_array().cloned().unwrap_or_default();
+                // Shared with someone now (or with no one again): it moves between Drafts and Team.
+                let shared = members.iter().any(|m| m["owner"] != true);
                 if let Some(d) = app.ui.account.share.as_mut() {
-                    d.members = v["members"].as_array().cloned().unwrap_or_default();
+                    for f in app.ui.account.files.iter_mut().flatten().filter(|f| f["file"] == d.file.as_str()) {
+                        f["shared"] = json!(shared);
+                    }
+                    d.members = members;
                     d.email.clear();
                 }
             }),

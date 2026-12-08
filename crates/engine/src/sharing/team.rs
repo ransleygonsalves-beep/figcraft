@@ -1,6 +1,6 @@
 //! The team list of the server in Preferences (milestone M9): the files shared from it now, which
 //! everyone who reaches the server may open, when its operator turned the list on (`team_files`).
-//! `collab.files {refresh: true}` asks for it beside your own files, and Home ▸ Online shows it.
+//! `collab.files {refresh: true}` asks for it beside your own files, and Home ▸ Team shows it.
 //!
 //! A file of the list opens by its team list link, `figcraft://join?server=…&file=…&team=1`: the
 //! server hands out the file's team link while the file is shared, so the link carries no secret
