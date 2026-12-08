@@ -263,120 +263,22 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
     if app.ui.preferences {
         let mut open = true;
         window(tr("Preferences"), ctx).open(&mut open).show(ctx, |ui| {
-            ui.set_width(360.0);
-            let prefs = app.session.prefs.clone();
-            let mut toggles = vec![];
-            for (label, val, cmd) in [
-                (tr("Keep tool selected after use"), prefs.keep_tool, "pref.keepTool"),
-                (tr("Highlight layers on hover"), prefs.highlight_on_hover, "pref.highlightHover"),
-                (tr("Rename duplicated layers"), prefs.rename_duplicates, "pref.renameDuplicates"),
-                (tr("Show dimensions on objects"), prefs.show_dimensions, "pref.showDimensions"),
-                (tr("Use number keys for opacity"), prefs.number_keys_opacity, "pref.numberKeysOpacity"),
-                (tr("Scroll wheel zoom"), prefs.scroll_wheel_zoom, "pref.scrollWheelZoom"),
-                (tr("Invert zoom direction"), prefs.invert_zoom, "pref.invertZoom"),
-                (tr("Reduce motion"), prefs.reduce_motion, "pref.reduceMotion"),
-            ] {
-                if crate::widgets::checkbox(ui, val, label) {
-                    toggles.push(cmd);
-                }
-            }
-            if app.services.reduce_motion() {
-                crate::widgets::label(ui, tr("Your system asks for reduced motion: animations stay off."), t.text_secondary);
-            }
-            // The browser has no files to save to.
-            if !cfg!(target_arch = "wasm32") && crate::widgets::checkbox(ui, prefs.auto_save, tr("Save files automatically")) {
-                toggles.push("pref.autoSave");
-            }
-            for c in toggles {
-                app.run(c, json!({}));
-            }
-            // Where the app registers itself as the opener of invite links (Windows).
-            if let Some(on) = app.session.invite_links_on() {
-                if crate::widgets::checkbox(ui, on, tr("Open invite links in FigCraft")) {
-                    app.run("collab.registerLinks", json!({"on": !on}));
-                }
-                crate::widgets::label(
-                    ui,
-                    tr("figcraft:// links from a browser, chat or email open this app and join the session."),
-                    t.text_secondary,
-                );
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(tr("Your name"));
-                crate::live::name_field(app, ui, egui::Id::unique("pref_user_name"), 160.0);
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(tr("Server for online sharing"));
-                // Where Share ▸ Online keeps files and join codes are asked; no key here
-                // (preferences are saved as text).
-                let name = tr("Server for online sharing");
-                if let Some(url) = crate::widgets::text_field_named(ui, egui::Id::unique("pref_publish_server"), &prefs.publish_server, 220.0, name) {
-                    app.run("pref.publishServer", json!({"url": url}));
-                }
-                let usual = prefs.publish_server == figcraft_engine::live::DEFAULT_SERVER;
-                if crate::widgets::button(ui, tr("Reset"), false, !usual).on_hover_text(tr("Back to the FigCraft server")).clicked() {
-                    app.run("pref.publishServer", json!({}));
-                }
-            });
-            if prefs.publish_server.is_empty() {
-                crate::widgets::label(ui, tr("Online sharing is off: files are shared on the local network only."), t.text_secondary);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(tr("Nudge amount"));
-                let mut small = prefs.nudge_small;
-                let mut big = prefs.nudge_big;
-                let a = ui.add(egui::DragValue::new(&mut small).range(0.1..=100.0));
-                let b = ui.add(egui::DragValue::new(&mut big).range(1.0..=1000.0));
-                if a.changed() || b.changed() {
-                    app.run("pref.nudge", json!({"small": small, "big": big}));
-                }
-            });
-            ui.add_space(8.0);
-            interface_size(app, ui, prefs.ui_scale);
-            ui.add_space(8.0);
-            crate::board_bar::grid_settings(app, ui);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(tr("Theme"));
-                for (l, c) in [(tr_noop("Light"), "view.themeLight"), (tr_noop("Dark"), "view.themeDark"), (tr_noop("System"), "view.themeSystem")] {
-                    if ui.selectable_label(app.session.prefs.theme.eq_ignore_ascii_case(l), tr(l)).clicked() {
-                        app.run(c, json!({}));
+            ui.set_width(PREFS_W);
+            tab_strip(ui, &t, &PrefsTab::ALL, PrefsTab::label, &mut app.ui.prefs_tab);
+            ui.add_space(4.0);
+            // As tall as the window allows: it scrolls only when the app's window is small.
+            let tall = (ctx.content_rect().height() - 200.0).clamp(240.0, 560.0);
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_width(PREFS_W);
+                match app.ui.prefs_tab {
+                    PrefsTab::General => prefs_general(app, ui, &t),
+                    PrefsTab::Editing => prefs_editing(app, ui, &t),
+                    PrefsTab::Boards => {
+                        prefs_heading(ui, &t, tr("Board grid"));
+                        crate::board_bar::grid_settings(app, ui);
                     }
                 }
             });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(tr("Language"));
-                // Each language by its own name; System follows the OS (the browser on the web).
-                let langs = || {
-                    [("system", tr("System"))]
-                        .into_iter()
-                        .chain(i18n::languages().iter().filter(|l| crate::cjk::can_show(l.code)).map(|l| (l.code, l.name)))
-                };
-                let on = |code: &str| app.session.prefs.language.eq_ignore_ascii_case(code);
-                let selected = langs().find(|(code, _)| on(code)).map_or(tr("System"), |(_, name)| name);
-                let resp = crate::widgets::dropdown(ui, selected, 220.0, None);
-                let mut pick = None;
-                crate::right::menu_popup(&resp).show(|ui| {
-                    for (code, name) in langs() {
-                        if crate::right::menu_check(ui, on(code), name, "") {
-                            pick = Some(code);
-                            ui.close();
-                        }
-                    }
-                });
-                if let Some(code) = pick {
-                    app.run("pref.language", json!({"language": code}));
-                    ui.ctx().request_repaint();
-                }
-            });
-            if let Some(lang) = i18n::current().filter(|l| l.draft) {
-                let note = trf("{language}: draft translation, waiting for a native speaker's review.", &[("language", &lang.name)]);
-                crate::widgets::label(ui, &note, t.text_secondary);
-            }
         });
         if !open {
             app.ui.preferences = false;
@@ -444,18 +346,209 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
 /// Preferences ▸ Interface size: a size relative to the system's display scale (100 % is the
 /// system's own), as a drop-down that takes effect at once. The browser has its own zoom, so there
 /// the row only says so.
+/// The Preferences window's width.
+const PREFS_W: f32 = 500.0;
+/// The width of a Preferences row's control column.
+const PREFS_CONTROL_W: f32 = 200.0;
+
+/// A tab of Preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrefsTab {
+    #[default]
+    General,
+    Editing,
+    Boards,
+}
+
+impl PrefsTab {
+    pub const ALL: [PrefsTab; 3] = [PrefsTab::General, PrefsTab::Editing, PrefsTab::Boards];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PrefsTab::General => tr("General"),
+            PrefsTab::Editing => tr("Editing"),
+            PrefsTab::Boards => tr("Boards"),
+        }
+    }
+}
+
+/// A group's heading in Preferences, with room above it.
+fn prefs_heading(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.add_space(14.0);
+    ui.label(RichText::new(text).font(semibold(12.0)).color(t.text));
+    ui.add_space(2.0);
+}
+
+/// A Preferences row: `label` (and `note` under it) at the left, `control` at the right.
+fn prefs_row(ui: &mut egui::Ui, t: &Tokens, label: &str, note: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_width(PREFS_W);
+        ui.set_min_height(30.0);
+        ui.vertical(|ui| {
+            ui.set_width(PREFS_W - PREFS_CONTROL_W - 12.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(RichText::new(label).font(regular(12.0)).color(t.text)).wrap());
+            if let Some(note) = note {
+                ui.add(egui::Label::new(RichText::new(note).font(regular(11.0)).color(t.text_secondary)).wrap());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+    ui.add_space(6.0);
+}
+
+/// A Preferences row with a switch: true when it was flipped.
+fn prefs_switch(ui: &mut egui::Ui, t: &Tokens, label: &str, note: Option<&str>, on: bool) -> bool {
+    let mut flipped = false;
+    prefs_row(ui, t, label, note, |ui| flipped = crate::widgets::switch(ui, on, label));
+    flipped
+}
+
+/// Preferences ▸ General: how the app looks, your name, files and sharing.
+fn prefs_general(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
+    let prefs = app.session.prefs.clone();
+    prefs_heading(ui, t, tr("Appearance"));
+    prefs_row(ui, t, tr("Theme"), None, |ui| {
+        ui.set_max_width(PREFS_CONTROL_W);
+        let themes = [(tr_noop("Light"), "view.themeLight"), (tr_noop("Dark"), "view.themeDark"), (tr_noop("System"), "view.themeSystem")];
+        let labels: Vec<&str> = themes.iter().map(|(l, _)| tr(l)).collect();
+        let on = themes.iter().position(|(l, _)| prefs.theme.eq_ignore_ascii_case(l)).unwrap_or(2);
+        if let Some(i) = crate::widgets::segmented_text(ui, &labels, on)
+            && let Some((_, c)) = themes.get(i)
+        {
+            app.run(c, json!({}));
+        }
+    });
+    prefs_row(
+        ui,
+        t,
+        tr("Language"),
+        i18n::current().filter(|l| l.draft).map(|_| tr("Draft translation, waiting for a native speaker's review.")),
+        |ui| {
+            // Each language by its own name; System follows the OS (the browser on the web).
+            let langs = || {
+                [("system", tr("System"))]
+                    .into_iter()
+                    .chain(i18n::languages().iter().filter(|l| crate::cjk::can_show(l.code)).map(|l| (l.code, l.name)))
+            };
+            let on = |code: &str| prefs.language.eq_ignore_ascii_case(code);
+            let selected = langs().find(|(code, _)| on(code)).map_or(tr("System"), |(_, name)| name);
+            let resp = crate::widgets::dropdown(ui, selected, PREFS_CONTROL_W, None);
+            crate::a11y::combo(&resp, tr("Language"), selected, crate::a11y::menu_open(&resp));
+            let mut pick = None;
+            crate::right::menu_popup(&resp).show(|ui| {
+                for (code, name) in langs() {
+                    if crate::right::menu_check(ui, on(code), name, "") {
+                        pick = Some(code);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(code) = pick {
+                app.run("pref.language", json!({"language": code}));
+                ui.ctx().request_repaint();
+            }
+        },
+    );
+    interface_size(app, ui, prefs.ui_scale);
+    let system = app.services.reduce_motion();
+    let note = if system { tr("Your system asks for reduced motion: animations stay off.") } else { tr("Turns off animations.") };
+    if prefs_switch(ui, t, tr("Reduce motion"), Some(note), prefs.reduce_motion) {
+        app.run("pref.reduceMotion", json!({}));
+    }
+
+    prefs_heading(ui, t, tr("Profile"));
+    prefs_row(ui, t, tr("Your name"), Some(tr("Shown to others in shared files and comments.")), |ui| {
+        crate::live::name_field(app, ui, egui::Id::unique("pref_user_name"), PREFS_CONTROL_W);
+    });
+
+    prefs_heading(ui, t, tr("Files and sharing"));
+    // The browser has no files to save to.
+    if !cfg!(target_arch = "wasm32") && prefs_switch(ui, t, tr("Save files automatically"), None, prefs.auto_save) {
+        app.run("pref.autoSave", json!({}));
+    }
+    // Where the app registers itself as the opener of invite links (Windows).
+    if let Some(on) = app.session.invite_links_on()
+        && prefs_switch(
+            ui,
+            t,
+            tr("Open invite links in FigCraft"),
+            Some(tr("figcraft:// links from a browser, chat or email open this app and join the session.")),
+            on,
+        )
+    {
+        app.run("collab.registerLinks", json!({"on": !on}));
+    }
+    let off = prefs.publish_server.is_empty().then(|| tr("Online sharing is off: files are shared on the local network only."));
+    prefs_row(ui, t, tr("Server for online sharing"), off, |ui| {
+        // Where Share ▸ Online keeps files and join codes are asked; no key here (preferences are
+        // saved as text).
+        let usual = prefs.publish_server == figcraft_engine::live::DEFAULT_SERVER;
+        if crate::widgets::button(ui, tr("Reset"), false, !usual).on_hover_text(tr("Back to the FigCraft server")).clicked() {
+            app.run("pref.publishServer", json!({}));
+        }
+        let name = tr("Server for online sharing");
+        if let Some(url) =
+            crate::widgets::text_field_named(ui, egui::Id::unique("pref_publish_server"), &prefs.publish_server, PREFS_CONTROL_W - 64.0, name)
+        {
+            app.run("pref.publishServer", json!({"url": url}));
+        }
+    });
+}
+
+/// Preferences ▸ Editing: tools and layers, zoom, and the nudge steps.
+fn prefs_editing(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
+    let prefs = app.session.prefs.clone();
+    let mut toggles = vec![];
+    prefs_heading(ui, t, tr("Tools and layers"));
+    for (label, note, val, cmd) in [
+        (tr("Keep tool selected after use"), None, prefs.keep_tool, "pref.keepTool"),
+        (tr("Highlight layers on hover"), None, prefs.highlight_on_hover, "pref.highlightHover"),
+        (tr("Rename duplicated layers"), None, prefs.rename_duplicates, "pref.renameDuplicates"),
+        (tr("Show dimensions on objects"), None, prefs.show_dimensions, "pref.showDimensions"),
+        (tr("Use number keys for opacity"), None, prefs.number_keys_opacity, "pref.numberKeysOpacity"),
+    ] {
+        if prefs_switch(ui, t, label, note, val) {
+            toggles.push(cmd);
+        }
+    }
+    prefs_heading(ui, t, tr("Zoom"));
+    for (label, note, val, cmd) in [
+        (tr("Scroll wheel zoom"), None, prefs.scroll_wheel_zoom, "pref.scrollWheelZoom"),
+        (tr("Invert zoom direction"), None, prefs.invert_zoom, "pref.invertZoom"),
+    ] {
+        if prefs_switch(ui, t, label, note, val) {
+            toggles.push(cmd);
+        }
+    }
+    for c in toggles {
+        app.run(c, json!({}));
+    }
+    prefs_heading(ui, t, tr("Nudge amount"));
+    let (mut small, mut big) = (prefs.nudge_small, prefs.nudge_big);
+    let mut changed = false;
+    prefs_row(ui, t, tr("Arrow keys"), Some(tr("Pixels a selection moves per press.")), |ui| {
+        changed |= ui.add(egui::DragValue::new(&mut small).range(0.1..=100.0).suffix(" px")).changed();
+    });
+    prefs_row(ui, t, tr("Shift + arrow keys"), None, |ui| {
+        changed |= ui.add(egui::DragValue::new(&mut big).range(1.0..=1000.0).suffix(" px")).changed();
+    });
+    if changed {
+        app.run("pref.nudge", json!({"small": small, "big": big}));
+    }
+}
+
 fn interface_size(app: &mut FigApp, ui: &mut egui::Ui, chosen: f64) {
     let t = Tokens::get(ui.ctx());
     if cfg!(target_arch = "wasm32") {
-        ui.label(tr("Interface size"));
-        crate::widgets::label(ui, tr("Use your browser's zoom to change the interface size."), t.text_secondary);
+        prefs_row(ui, &t, tr("Interface size"), Some(tr("Use your browser's zoom to change the interface size.")), |_| {});
         return;
     }
     let percent = |size: f64| trf("{percent}%", &[("percent", &crate::ui_scale::percent(size as f32))]);
     let shown = percent(chosen);
-    ui.horizontal(|ui| {
-        ui.label(tr("Interface size"));
-        let resp = crate::widgets::dropdown(ui, &shown, 120.0, None);
+    let note = tr("Relative to your system's display scaling (100% is the system's own size). Document zoom is separate.");
+    prefs_row(ui, &t, tr("Interface size"), Some(note), |ui| {
+        let resp = crate::widgets::dropdown(ui, &shown, PREFS_CONTROL_W, None);
         crate::a11y::combo(&resp, tr("Interface size"), &shown, crate::a11y::menu_open(&resp));
         crate::right::menu_popup(&resp).show(|ui| {
             let focused = ui.memory(|memory| memory.focused());
@@ -496,11 +589,6 @@ fn interface_size(app: &mut FigApp, ui: &mut egui::Ui, chosen: f64) {
             }
         });
     });
-    crate::widgets::label(
-        ui,
-        tr("Relative to your system's display scaling (100% is the system's own size). Document zoom is separate."),
-        t.text_secondary,
-    );
     // Said in words, not only by the menu's value: the window is too small for the size chosen.
     if app.ui.ui_scale.limited {
         let note = trf(

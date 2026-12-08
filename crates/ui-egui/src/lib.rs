@@ -510,6 +510,7 @@ pub struct UiState {
     pub about: bool,
     /// The tab the About window shows.
     pub about_tab: dialogs::AboutTab,
+    pub prefs_tab: dialogs::PrefsTab,
     pub preferences: bool,
     /// A menu command that needs a value before the engine can run it.
     pub menu_input: Option<dialogs::MenuInput>,
@@ -748,6 +749,7 @@ impl Default for UiState {
             variables: None,
             about: false,
             about_tab: dialogs::AboutTab::About,
+            prefs_tab: dialogs::PrefsTab::General,
             preferences: false,
             menu_input: None,
             rename_file: false,

@@ -1882,7 +1882,6 @@ status = "draft — reviewed by a native speaker, awaiting a maintainer's approv
 "{count} in it now · Changed {date}" = "ახლა მასშია: {count} · შეცვლილია: {date}"
 "{insertions} · {detachments}" = "{insertions} · {detachments}"
 "{instances} in {files}" = "{instances} — {files}"
-"{language}: draft translation, waiting for a native speaker's review." = "{language}: თარგმანის მონახაზი, ელოდება მშობლიური ენის მცოდნის განხილვას."
 "{length} bleed" = "ჭრისპირა არე: {length}"
 "{month} {day}, {year}" = "{day} {month}, {year}"
 "{name} cleared from the list" = "{name} ამოიშალა სიიდან"

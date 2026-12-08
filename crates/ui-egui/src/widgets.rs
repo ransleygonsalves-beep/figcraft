@@ -1353,6 +1353,24 @@ pub fn paint_swatch(painter: &egui::Painter, rect: Rect, paint: &figcraft_color:
 }
 
 /// A small checkbox with label.
+/// An on/off switch named `label` for screen readers (the label is drawn by the caller): a pill
+/// with a knob, accent-filled when on. True when clicked (Space or Enter with the keyboard on it).
+pub fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+    a11y::toggle(&resp, label, on);
+    let k = ui.ctx().animate_bool_responsive(resp.id, on);
+    let track = if on { t.accent } else { t.field_hover_border };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), track);
+    let x = egui::lerp(rect.min.x + 9.0..=rect.max.x - 9.0, k);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0, if on { t.accent_on } else { Color32::WHITE });
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(11), Stroke::new(2.0, t.focus), StrokeKind::Outside);
+    }
+    // egui clicks a focused widget on Space and Enter.
+    resp.clicked()
+}
+
 pub fn checkbox(ui: &mut Ui, on: bool, label: &str) -> bool {
     checkbox_tri(ui, Some(on), label)
 }
