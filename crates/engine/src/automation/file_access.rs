@@ -568,6 +568,12 @@ fn write_atomic(_: &Path, _: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file system in the browser"))
 }
 
+/// Remove the file `path`.
+pub fn remove_file(path: impl AsRef<Path>) -> Result<()> {
+    let path = path.as_ref();
+    std::fs::remove_file(allow(path, Access::Write)?).map_err(io(path))
+}
+
 /// Create folder `path` and the folders above it that are missing.
 pub fn create_dir_all(path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();

@@ -34,9 +34,15 @@ pub const COMMENTS: &str = "comments";
 /// read it).
 pub const PACKED: &str = "packed";
 
+/// The word a client puts in its [`Hello::client_version`] when it fetches pictures on its own: a
+/// server that keeps pictures apart from the document sends such a client image stubs
+/// ([`figcraft_doc::ImageData::stub`]) and answers [`ClientMsg::Images`]; older clients get every
+/// picture's bytes in the document as before.
+pub const IMAGES: &str = "images";
+
 /// The `client_version` this build announces: its version, then what it reads beyond the protocol.
 pub fn client_version() -> String {
-    format!("{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED}", env!("CARGO_PKG_VERSION"))
+    format!("{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {IMAGES}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Whether `client_version` announces `word`.
@@ -62,6 +68,40 @@ pub fn reads_comments(client_version: &str) -> bool {
 /// A [`Hello::client_version`] that announces [`PACKED`].
 pub fn reads_packed(client_version: &str) -> bool {
     announces(client_version, PACKED)
+}
+
+/// A [`Hello::client_version`] that announces [`IMAGES`].
+pub fn fetches_images(client_version: &str) -> bool {
+    announces(client_version, IMAGES)
+}
+
+/// Most picture keys one [`ClientMsg::Images`] asks for.
+pub const MAX_IMAGE_KEYS: usize = 64;
+
+/// `images` in answers of at most `max_bytes` of picture bytes each (one picture alone may pass
+/// it: it goes in an answer of its own).
+pub fn image_parts(images: impl IntoIterator<Item = ImageBytes>, max_bytes: usize) -> Vec<Vec<ImageBytes>> {
+    let mut parts: Vec<Vec<ImageBytes>> = Vec::new();
+    let mut size = 0;
+    for img in images {
+        if parts.is_empty() || (size + img.bytes.len() > max_bytes && !parts.last().is_some_and(Vec::is_empty)) {
+            parts.push(Vec::new());
+            size = 0;
+        }
+        size += img.bytes.len();
+        if let Some(part) = parts.last_mut() {
+            part.push(img);
+        }
+    }
+    parts
+}
+
+/// A picture's bytes, the answer to [`ClientMsg::Images`]: empty when the server doesn't have
+/// them (the picture is lost; it draws nothing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageBytes {
+    pub key: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Join a file's session.
@@ -902,6 +942,12 @@ pub enum ClientMsg {
     OpenAccount(OpenAccount),
     /// A request on an account connection.
     Account(AccountReq),
+    /// In a joined session, ask for the bytes of pictures the document names as stubs (at most
+    /// [`MAX_IMAGE_KEYS`] content-hash keys). Sent only by clients that announced [`IMAGES`];
+    /// answered with [`ServerMsg::Images`], in one or more parts.
+    Images {
+        keys: Vec<String>,
+    },
 }
 
 /// Server → client.
@@ -975,6 +1021,9 @@ pub enum ServerMsg {
     },
     /// The answer to [`ClientMsg::OpenAccount`] and to each [`ClientMsg::Account`] request.
     Account(Box<AccountReply>),
+    /// Pictures asked for with [`ClientMsg::Images`]: some or all of them (a large answer comes in
+    /// parts).
+    Images(Vec<ImageBytes>),
 }
 
 /// What a [`Hello::token`] starts with when it is an account's session token rather than a link's:

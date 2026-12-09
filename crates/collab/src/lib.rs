@@ -28,6 +28,7 @@ mod diff;
 mod docprops;
 pub mod frac;
 mod history;
+pub mod images;
 pub mod merge;
 pub mod message;
 pub mod replica;
@@ -145,6 +146,8 @@ mod entry_ids_tests;
 mod frac_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod images_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]

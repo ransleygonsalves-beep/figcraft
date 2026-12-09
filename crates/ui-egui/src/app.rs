@@ -418,6 +418,7 @@ impl FigApp {
                     toolbar::show(self, ui);
                 });
             }
+            crate::pictures_note::show(self, ui);
         });
         if narrow {
             // In the strip beside the open panel; with none open, on the Design panel's side.

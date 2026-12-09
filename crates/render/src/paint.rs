@@ -93,6 +93,9 @@ fn diamond_pixmap(g: &Gradient, opacity: f32) -> Option<Arc<Pixmap>> {
     Some(Arc::new(p))
 }
 
+/// How strongly a picture still loading shows (its grey reads on light and dark designs).
+const PLACEHOLDER_ALPHA: f32 = 0.18;
+
 /// Build the shader for `paint` on a `w`×`h` local box shown at `scale` device pixels per unit
 /// (the resolution pattern tiles are drawn at). Returns `None` when the paint draws nothing
 /// (invisible, fully transparent, missing image or pattern source).
@@ -140,6 +143,12 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
         }
         PaintKind::Image(img) => {
             let data = doc.images.get(&img.image);
+            // A picture still on its way from a team server shows as a soft grey, so the space it
+            // will fill doesn't look empty (saving and exporting wait for it).
+            if data.is_some_and(figcraft_doc::ImageData::is_stub) {
+                let alpha = (PLACEHOLDER_ALPHA * op * 255.0).round() as u8;
+                return Some(Prepared::Shader(Shader::SolidColor(tiny_skia::Color::from_rgba8(128, 128, 128, alpha))));
+            }
             let moving = crate::images::frame_at(&img.image, data, &img.filters, doc.color_profile, time);
             let pm = match &moving {
                 Some(f) => f.clone(),

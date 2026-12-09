@@ -102,12 +102,23 @@ impl Store {
         };
         doc.name = name.clone();
         let server = Server::new(doc, "", self.cfg.core);
-        let state = server.state().map_err(|e| e.to_string())?;
+        drop(replica);
+        let mut state = server.state().map_err(|e| e.to_string())?;
+        drop(server);
+        // Its pictures are kept apart once the file has a folder; the snapshot holds stubs.
+        let mut pictures: Vec<(String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+        figcraft_collab::images::take_out_of_state(&mut state, &mut |key, img| {
+            pictures.push((key.to_string(), img.bytes.clone()));
+            Ok(())
+        })
+        .map_err(|e| format!("the file couldn't be read: {e}"))?;
+        let images: u64 = pictures.iter().map(|(_, b)| b.len() as u64).sum();
         let bytes = disk::encode_snapshot(1, &state)?;
-        if bytes.len() as u64 > self.cfg.max_file_bytes {
-            return Err(format!("the file is {} MiB; this server keeps files up to {} MiB", bytes.len() >> 20, self.cfg.max_file_bytes >> 20));
+        let total = bytes.len() as u64 + images;
+        if total > self.cfg.max_file_bytes {
+            return Err(format!("the file is {} MiB; this server keeps files up to {} MiB", total >> 20, self.cfg.max_file_bytes >> 20));
         }
-        fits(bytes.len() as u64)?;
+        fits(total)?;
         let id = loop {
             let id = token::file_id()?;
             if !self.files.contains_key(&id) && !self.dir(&id).exists() {
@@ -142,6 +153,13 @@ impl Store {
                 disk::write_atomic(&dir.join(SNAPSHOT), &bytes).map_err(|e| e.to_string())
             })
             .and_then(|()| disk::write_atomic(&dir.join(LOG), &disk::log_header(1)).map_err(|e| e.to_string()))
+            .and_then(|()| {
+                let images = dir.join(super::pictures::IMAGES);
+                if !pictures.is_empty() {
+                    fs::create_dir_all(&images).map_err(|e| e.to_string())?;
+                }
+                pictures.iter().try_for_each(|(key, b)| disk::write_atomic(&images.join(key), b).map_err(|e| e.to_string()))
+            })
             .and_then(|()| write_json(&dir.join(LINKS), &[edit.clone(), view.clone()]))
             // Last: a folder without its description is an upload cut short.
             .and_then(|()| write_json(&dir.join(META), &meta));
@@ -151,8 +169,18 @@ impl Store {
         }
         let opened_written = meta.opened;
         let (links, bytes_kept) = (vec![edit.clone(), view.clone()], (bytes.len() + LOG_HEADER) as u64);
-        let entry =
-            Entry { meta, links, log: None, bytes: bytes_kept, forced: 0, parked: None, opened_written, opened_by_dirty: false, doc_name: None };
+        let entry = Entry {
+            meta,
+            links,
+            log: None,
+            bytes: bytes_kept,
+            images,
+            forced: 0,
+            parked: None,
+            opened_written,
+            opened_by_dirty: false,
+            doc_name: None,
+        };
         self.files.insert(id.clone(), entry);
         let info = self.files.get(&id).map(|e| self.info(&id, e, None)).ok_or("the file vanished")?;
         match ip {

@@ -593,7 +593,17 @@ fn fetch_version(s: &mut Session, cmd: &str, p: &Value) -> Result<(VersionInfo, 
         return Err(EngineError::Other("the server answered something else".into()));
     };
     let replica = Replica::from_snapshot(&snapshot).map_err(|e| EngineError::Other(format!("the version can't be read: {e}")))?;
-    Ok((info, std::sync::Arc::new(replica.document().clone())))
+    let mut doc = replica.document().clone();
+    // The server keeps pictures apart: the ones the open file has already arrived fill the
+    // version's stubs (one only an older version shows arrives once it is restored).
+    if let Ok(open) = s.doc() {
+        for (key, img) in doc.images.iter_mut().filter(|(_, i)| i.is_stub()) {
+            if let Some(have) = open.images.get(key).filter(|h| !h.is_stub()) {
+                *img = have.clone();
+            }
+        }
+    }
+    Ok((info, std::sync::Arc::new(doc)))
 }
 
 fn preview_server_version(s: &mut Session, p: &Value) -> Result<Value> {

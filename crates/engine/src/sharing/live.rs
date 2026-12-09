@@ -64,6 +64,14 @@ use crate::{DocState, EngineError, Result, Session, TextEdit, ViewState, bad, sp
 mod events;
 mod host;
 mod join;
+mod picture_cache;
+#[cfg(test)]
+pub(crate) use picture_cache::write as picture_cache_write_for_tests;
+mod pictures;
+#[cfg(test)]
+pub(crate) use pictures::page_first;
+pub use pictures::pictures_pending;
+pub(crate) use pictures::refuse_while_loading;
 mod sync;
 mod types;
 
@@ -116,6 +124,8 @@ pub struct Live {
     synced: Option<Arc<Document>>,
     /// Server batches waiting for a gesture or preview on the session document to end.
     deferred: Vec<ServerMsg>,
+    /// The pictures asked for from a server that keeps them apart.
+    pictures: pictures::Pictures,
     /// Nesting of [`Session::grouped`] on the session document: its edits sync once, at the end.
     hold: u32,
     /// The address of the server this session's file was published to, or is yours on (empty
@@ -280,9 +290,19 @@ pub struct Lives {
     /// Recovery copies of your online files waiting for their file to arrive from its server
     /// (`collab.recoverFile`).
     pub(crate) recovering: Vec<crate::online::Recovering>,
+    /// Where this computer keeps the pictures it got from team servers ([`picture_cache`]).
+    picture_cache: Option<std::path::PathBuf>,
 }
 
 impl Lives {
+    /// Keep the pictures team servers send in `dir` (the desktop app does this at startup); what
+    /// is past the cache's size goes, on a thread of its own.
+    pub fn set_picture_cache(&mut self, dir: std::path::PathBuf) {
+        let prune = dir.clone();
+        let _ = std::thread::Builder::new().name("picture-cache".into()).spawn(move || picture_cache::prune(&prune, picture_cache::MAX_BYTES));
+        self.picture_cache = Some(dir);
+    }
+
     /// Install the networking (the app does this once at startup).
     pub fn install(&mut self, link: Box<dyn LiveLink>) {
         self.link = Some(link);

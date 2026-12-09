@@ -200,6 +200,10 @@ fn main() -> eframe::Result {
     let mut session = Session::empty();
     // Live sessions: the network threads wake the window when something arrives.
     session.live.install(Box::new(figcraft_collab_net::NetLink::new(Arc::new(wake(&ctx_slot)))));
+    // Pictures from team servers are kept beside the settings, so a file opens again without them.
+    if let Some(dir) = figcraft_settings::config_dir() {
+        session.live.set_picture_cache(dir.join("Cache").join("pictures"));
+    }
     // A file that won't open is said in the window too: it may have been double-clicked.
     let mut failed_open = None;
     for f in &args.files {

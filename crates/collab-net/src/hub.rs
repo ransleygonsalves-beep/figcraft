@@ -21,7 +21,7 @@
 //! backend may refuse addresses or limit what they do. A plain `GET /healthz` on the same port is
 //! answered `200 ok` for uptime checks.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -82,7 +82,8 @@ enum Kind {
     /// its client reads comment links.
     Hosting { owns: Option<String>, comments: bool },
     /// Signed in as account `user`, in session `session` (its token's hash).
-    Account { user: u64, session: String },
+    /// `whole_pictures`: an app that doesn't fetch pictures (versions it opens get them back).
+    Account { user: u64, session: String, whole_pictures: bool },
 }
 
 /// A connection whose first message the hub is looking at.
@@ -115,11 +116,22 @@ struct Room {
     guests: u32,
     /// The person hosting (app sessions): their client id and inbox.
     local: Option<(u32, Inbox)>,
+    /// Clients that don't fetch pictures on their own: when the backend keeps pictures apart,
+    /// what they are sent has the bytes put back.
+    whole_pictures: BTreeSet<u32>,
 }
 
 impl Room {
     fn new(server: Server) -> Self {
-        Self { server, ids: BTreeMap::new(), throttles: BTreeMap::new(), latest: BTreeMap::new(), guests: 0, local: None }
+        Self {
+            server,
+            ids: BTreeMap::new(),
+            throttles: BTreeMap::new(),
+            latest: BTreeMap::new(),
+            guests: 0,
+            local: None,
+            whole_pictures: BTreeSet::new(),
+        }
     }
 
     /// Nobody is in it.
@@ -307,10 +319,10 @@ impl<B: Backend> Hub<B> {
                 let (file, id) = (file.clone(), *id);
                 self.client_message(&file, id, msg, Some(bytes));
             }
-            Some(Kind::Account { user, session }) => match msg {
+            Some(Kind::Account { user, session, whole_pictures }) => match msg {
                 ClientMsg::Account(req) => {
-                    let (user, session) = (*user, session.clone());
-                    self.account(conn, ip, user, &session, req);
+                    let (user, session, whole) = (*user, session.clone(), *whole_pictures);
+                    self.account(conn, ip, (user, &session, whole), req);
                 }
                 ClientMsg::Ping => self.answer(conn, &ServerMsg::Pong),
                 _ => self.kick(&[conn], "only account requests are spoken on this connection"),
@@ -386,6 +398,33 @@ impl<B: Backend> Hub<B> {
             let reject = ServerMsg::Reject { batch_id: *batch_id, reason, fixes: Vec::new() };
             return self.queue(file, vec![Outgoing::To(id, reject)]);
         }
+        let mut msg = msg;
+        if self.backend.keeps_images() {
+            match &mut msg {
+                // Pictures go to the backend; the session takes the batch with stubs.
+                ClientMsg::Changes { batch_id, changes, .. } => {
+                    let backend = &mut self.backend;
+                    if let Err(e) = figcraft_collab::images::take_out(changes, &mut |key, img| backend.keep_image(file, key, &img.bytes)) {
+                        let reject = ServerMsg::Reject { batch_id: *batch_id, reason: e.to_string(), fixes: Vec::new() };
+                        return self.queue(file, vec![Outgoing::To(id, reject)]);
+                    }
+                }
+                ClientMsg::Images { keys } => {
+                    let found: Vec<message::ImageBytes> = keys
+                        .iter()
+                        .take(message::MAX_IMAGE_KEYS)
+                        .map(|key| message::ImageBytes {
+                            key: key.clone(),
+                            bytes: self.backend.image(file, key).map(|b| b.as_ref().clone()).unwrap_or_default(),
+                        })
+                        .collect();
+                    let outs =
+                        message::image_parts(found, IMAGE_PART_BYTES).into_iter().map(|part| Outgoing::To(id, ServerMsg::Images(part))).collect();
+                    return self.queue(file, outs);
+                }
+                _ => {}
+            }
+        }
         let Some(room) = self.rooms.get_mut(file) else { return };
         let outs = room.server.receive(id, msg);
         self.backend.changed(file, &mut room.server);
@@ -407,6 +446,7 @@ impl<B: Backend> Hub<B> {
         }
         let hosting = reads_hosting(&hello.client_version);
         let packed = message::reads_packed(&hello.client_version);
+        let whole_pictures = !message::fetches_images(&hello.client_version);
         // The backend checked the secret: the sessions don't keep it.
         hello.token.clear();
         // An account's name, not whatever the hello says, is who they are.
@@ -441,6 +481,20 @@ impl<B: Backend> Hub<B> {
                 // A guest back after a drop keeps its id: its old connection, if the hub hasn't
                 // noticed it's gone yet, is closed without the guest leaving.
                 let old = room.ids.insert(id, conn).filter(|old| *old != conn);
+                let mut outs = outs;
+                if whole_pictures {
+                    room.whole_pictures.insert(id);
+                    if self.backend.keeps_images() {
+                        // Before it is packed: a client that doesn't fetch pictures gets them all.
+                        for o in &mut outs {
+                            if let Outgoing::To(_, m) = o {
+                                put_pictures_back(m, &mut self.backend, &file);
+                            }
+                        }
+                    }
+                } else {
+                    room.whole_pictures.remove(&id);
+                }
                 self.backend.changed(&file, &mut room.server);
                 // The newcomer learns how it is shown, then where everyone is.
                 let mut more = if packed { packed_welcome(outs) } else { outs };
@@ -573,9 +627,10 @@ impl<B: Backend> Hub<B> {
         if o.protocol != PROTOCOL {
             return refuse(&c.out, &unsupported(o.protocol));
         }
+        let whole_pictures = !message::fetches_images(&o.client_version);
         match self.backend.open_account(c.ip, o.auth) {
             Ok(opened) => {
-                let kind = Kind::Account { user: opened.user, session: opened.session };
+                let kind = Kind::Account { user: opened.user, session: opened.session, whole_pictures };
                 self.take_in(conn, c, kind, &ServerMsg::Account(Box::new(opened.reply)));
             }
             Err(why) => {
@@ -586,10 +641,20 @@ impl<B: Backend> Hub<B> {
     }
 
     /// A request on an account connection, and what it does to others' connections.
-    fn account(&mut self, conn: u64, ip: IpAddr, user: u64, session: &str, req: AccountReq) {
+    fn account(&mut self, conn: u64, ip: IpAddr, (user, session, whole_pictures): (u64, &str, bool), req: AccountReq) {
+        let version_of = match &req {
+            AccountReq::Version { file, .. } => Some(file.clone()),
+            _ => None,
+        };
         let rooms = &self.rooms;
         let live = |file: &str| rooms.get(file).and_then(|r| r.server.replica().snapshot().ok());
-        let handled = self.backend.account(ip, user, session, req, &live);
+        let mut handled = self.backend.account(ip, user, session, req, &live);
+        // A version for an app that doesn't fetch pictures has them put back.
+        if let (true, true, Some(file), AccountReply::Version { snapshot, .. }) =
+            (whole_pictures, self.backend.keeps_images(), version_of, &mut handled.reply)
+        {
+            fill_changes(snapshot, &mut self.backend, &file);
+        }
         self.answer(conn, &ServerMsg::Account(Box::new(handled.reply)));
         // Who joined a file with an account and may now do something else: less (or nothing) ends
         // the session for them; more closes their connection to reconnect, so their app joins
@@ -647,7 +712,7 @@ impl<B: Backend> Hub<B> {
                         Kind::Joined { account: Some((u, _)), session, .. } => {
                             users.contains(u) || session.as_ref().is_some_and(|s| sessions.contains(s))
                         }
-                        Kind::Account { user: u, session } => users.contains(u) || sessions.contains(session),
+                        Kind::Account { user: u, session, .. } => users.contains(u) || sessions.contains(session),
                         _ => false,
                     }
             })
@@ -860,10 +925,28 @@ impl<B: Backend> Hub<B> {
                     Outgoing::Others(x, m) => (room.server.peers().map(|p| p.client_id).filter(|id| *id != x).collect(), m),
                 };
                 let mut bytes = None;
+                // The copy for clients that don't fetch pictures, with the bytes put back (a
+                // welcome got them as it was made).
+                let mut whole: Option<Option<Bytes>> = None;
+                let apart = self.backend.keeps_images() && !matches!(msg, ServerMsg::Welcome { .. });
                 // One count against the server's budget, and each block's, for every copy of this
                 // message; welcomes aren't counted against blocks.
                 let mut held = Charges { skip_blocks: matches!(msg, ServerMsg::Welcome { .. }), ..Charges::default() };
                 for id in to {
+                    if apart && room.whole_pictures.contains(&id) {
+                        let Some(&conn) = room.ids.get(&id) else { continue };
+                        let backend = &mut self.backend;
+                        let made = whole.get_or_insert_with(|| {
+                            let mut copy = msg.clone();
+                            put_pictures_back(&mut copy, backend, &file);
+                            encode(&copy)
+                        });
+                        let Some(b) = made.clone() else { continue };
+                        if !deliver(&self.conns, conn, &b, &mut held, &mut stuck) {
+                            stuck.push(conn);
+                        }
+                        continue;
+                    }
                     if let Some((local, inbox)) = room.local.as_ref().filter(|(l, _)| *l == id) {
                         to_local(inbox, *local, &msg);
                         continue;
@@ -880,6 +963,41 @@ impl<B: Backend> Hub<B> {
             }
             self.drop_conns(stuck);
         }
+    }
+}
+
+/// Most picture bytes in one [`ServerMsg::Images`] a hub sends.
+const IMAGE_PART_BYTES: usize = 16 << 20;
+
+/// `msg` with the bytes of its picture stubs put back from `backend` (for a client that doesn't
+/// fetch pictures). A picture the backend lost is left out: such a client can't read a stub.
+fn put_pictures_back<B: Backend>(msg: &mut ServerMsg, backend: &mut B, file: &str) {
+    let changes = match msg {
+        ServerMsg::Welcome { catch_up: figcraft_collab::CatchUp::Snapshot(c), .. } => c,
+        ServerMsg::Changes(acc) => &mut acc.changes,
+        ServerMsg::Reject { fixes, .. } => fixes,
+        ServerMsg::Welcome { catch_up: figcraft_collab::CatchUp::Delta(batches), .. } => {
+            for b in batches {
+                fill_changes(&mut b.changes, backend, file);
+            }
+            return;
+        }
+        _ => return,
+    };
+    fill_changes(changes, backend, file);
+}
+
+fn fill_changes<B: Backend>(changes: &mut Vec<figcraft_collab::Change>, backend: &mut B, file: &str) {
+    if !figcraft_collab::images::has_stubs(changes) {
+        return;
+    }
+    match figcraft_collab::images::fill(changes, &mut |key| backend.image(file, key)) {
+        Ok(lost) if lost.is_empty() => {}
+        Ok(lost) => {
+            log::warn!("event=pictures_lost file={file} count={}", lost.len());
+            changes.retain(|c| !matches!(c, figcraft_collab::Change::Put { entry: figcraft_collab::Entry::Image(k), .. } if lost.contains(k)));
+        }
+        Err(e) => log::warn!("event=pictures_unreadable file={file} error={e}"),
     }
 }
 

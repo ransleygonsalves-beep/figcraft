@@ -380,6 +380,10 @@ impl Session {
             Ok(c) => c,
             Err(e) => return self.live_fail(id, format!("Couldn't open the shared file: {e}")),
         };
+        // Pictures this computer kept from before go in before the file shows; the rest come from
+        // the server.
+        let mut pictures = super::pictures::Pictures::default();
+        client.fill_images(pictures.kept_here(self.live.picture_cache.as_deref(), &client.missing_images()));
         let mut merged = None;
         let Some(live) = self.live.sessions.get(&id) else { return };
         // A published draft takes the server's copy in place only while it holds what was sent:
@@ -443,6 +447,7 @@ impl Session {
         {
             self.set_tool(ToolId::Move);
         }
+        let page = self.docs.iter().find(|d| d.uid == uid).map(|d| d.page);
         let Some(live) = self.live.sessions.get_mut(&id) else { return };
         let doc = client.document();
         if let Some(info) = live.info.as_mut() {
@@ -452,6 +457,9 @@ impl Session {
         live.doc_uid = Some(uid);
         live.tab = Some(uid);
         live.synced = synced;
+        live.pictures = pictures;
+        let merged: Vec<ClientMsg> =
+            merged.into_iter().chain(live.pictures.requests(super::pictures::page_first(client.document(), page, client.missing_images()))).collect();
         live.client = Some(client);
         live.deferred.clear();
         live.stranded = None;

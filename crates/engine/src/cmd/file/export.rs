@@ -412,6 +412,7 @@ pub(super) fn pdf_bytes(doc: &Document, groups: &[Vec<NodeId>], print: &PrintSet
 
 /// Every top-level frame of `page` (reading order) as one PDF page each, and the page count.
 pub fn frames_pdf(doc: &Document, page: NodeId, print: &PrintSettings) -> Result<(Vec<u8>, usize)> {
+    crate::live::refuse_while_loading(doc, "Exporting")?;
     let mut frames = doc.top_frames(page);
     frames.retain(|f| doc.node(*f).is_some_and(|n| n.visible));
     if frames.is_empty() {

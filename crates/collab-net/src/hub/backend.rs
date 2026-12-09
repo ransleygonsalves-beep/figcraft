@@ -87,6 +87,25 @@ pub trait Backend: Send + 'static {
     /// The hub handled a message for an open file: keep what changed (its server's journal).
     fn changed(&mut self, _file: &str, _server: &mut Server) {}
 
+    /// Whether this backend keeps pictures apart from the documents ([`figcraft_collab::images`]):
+    /// the hub then takes the bytes out of every batch ([`keep_image`](Self::keep_image)), its
+    /// sessions hold stubs, and it answers clients' picture requests from
+    /// [`image`](Self::image). False (the default): pictures stay in the documents.
+    fn keeps_images(&self) -> bool {
+        false
+    }
+
+    /// Keep the bytes of picture `key` (its content hash, checked) of `file`: why not, and the
+    /// batch that brought it is refused.
+    fn keep_image(&mut self, _file: &str, _key: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("this server keeps pictures in the document".into())
+    }
+
+    /// The bytes of picture `key` of `file` kept apart (`None`: not kept, or lost).
+    fn image(&mut self, _file: &str, _key: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        None
+    }
+
     /// Make what [`changed`](Self::changed) kept durable; the hub sends the servers' answers
     /// after this. The files whose changes couldn't be made durable: nobody hears of them, the
     /// files are closed (the backend forgets their open state) and everyone in them reconnects.

@@ -567,6 +567,7 @@ nobody who merely reaches the server sees a file name. The app's commands for al
                                and for a team link its token
 <data>/files/<id>/snapshot.bin its state at the last compaction (with a checksum)
 <data>/files/<id>/log.bin      what changed since, one checksummed record per change
+<data>/files/<id>/images/<sha256>  each picture the file uses, named by the SHA-256 of its bytes
 <data>/files/<id>/library-<version>.bin  its team library, when one was published (a .figcraft
                                archive; library.bin when it was published by an older server)
 <data>/files/<id>/usage.json   which files use that library's components, as their apps report it
@@ -591,6 +592,13 @@ file is used, and when the server stops).
   a leftover, its edits the snapshot lacks are recovered the same way and the damage is reported.
 - **A file everyone left stays loaded for a minute** (at most 16 such files, 256 MiB together),
   its log already synced: someone joining in that time gets it without anything being read again.
+- **Pictures are kept apart** from the snapshot and the log, in `images/`, and count toward the
+  file's size limit. The snapshot names each picture by its hash; an app opens the design first
+  and asks for the pictures it shows (the page in front first; the desktop app keeps a copy of
+  each in its settings folder's `Cache/pictures` and asks only for the ones it lacks). An app
+  older than 0.20.4 gets them inside the file as before. A file saved by an older server, with
+  its pictures inside, moves them out the first time it opens (logged as `pictures_apart`). A
+  picture whose bytes no longer match its hash is reported (`picture_damaged`) and not sent.
 - **Damage is skipped and reported, never deleted.** At startup a folder whose description, links
   or snapshot can't be read is left out and logged; a log that ends in a cut-short or damaged
   record loses only that end (logged when the file opens). Leftover temporary files are removed.

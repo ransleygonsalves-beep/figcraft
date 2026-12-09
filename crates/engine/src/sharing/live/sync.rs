@@ -112,6 +112,7 @@ impl Session {
         }
         // Your own edits first: the client replays them over what others did.
         self.live_edit(uid, None);
+        let page = self.docs.iter().find(|d| d.uid == uid).map(|d| d.page);
         let Some(live) = self.live.sessions.get_mut(&id) else { return };
         let Some(client) = live.client.as_mut() else { return };
         let mut out = Vec::new();
@@ -132,6 +133,21 @@ impl Session {
                     return;
                 }
             }
+            // Pictures asked for: filled in, not an edit.
+            if let ServerMsg::Images(images) = m {
+                let filled = client.fill_images(images.clone());
+                live.pictures.arrived(&images, &filled);
+                // Kept on this computer for next time.
+                if let Some(dir) = self.live.picture_cache.as_deref() {
+                    let kept: Vec<_> = images.into_iter().filter(|i| filled.contains(&i.key)).collect();
+                    super::picture_cache::write(dir, &kept);
+                }
+                continue;
+            }
+            // A welcome again after a drop: what was asked for before is lost with the connection.
+            if matches!(m, ServerMsg::Welcome { .. }) {
+                live.pictures.restart();
+            }
             match client.receive(m, &EngineRecompute) {
                 Ok(more) => out.extend(more),
                 Err(e) => {
@@ -144,6 +160,7 @@ impl Session {
                 }
             }
         }
+        out.extend(live.pictures.requests(super::pictures::page_first(client.document(), page, client.missing_images())));
         let doc = Arc::new(client.document().clone());
         // Edits the server refused were rolled back: say why (the UI's toast).
         let notices: Vec<String> = client.take_notices().iter().map(figcraft_collab::Notice::message).collect();
@@ -278,6 +295,12 @@ impl Session {
         self.summary(self.live())
     }
 
+    /// How many pictures of the file in front are still on their way from its team server.
+    pub fn live_pictures_loading(&self) -> usize {
+        let l = self.live();
+        l.client.as_ref().map_or(0, |c| l.pictures.loading(&c.missing_images()))
+    }
+
     /// The index of the open document session `l` syncs.
     fn live_index(&self, l: &Live) -> Option<usize> {
         l.doc_uid.and_then(|u| self.docs.iter().position(|d| d.uid == u))
@@ -345,6 +368,7 @@ impl Session {
             "network": info.map(|i| i.network),
             "access": l.client.as_ref().map(Client::access).or(info.map(|i| i.access)),
             "readOnly": l.doc_uid.is_some_and(|u| self.live_read_only(u).is_some()),
+            "picturesLoading": l.client.as_ref().map_or(0, |c| l.pictures.loading(&c.missing_images())),
             "published": l.published,
             "code": l.share.as_ref().and_then(Share::code),
             "share": l.share.as_ref().map(|sh| {

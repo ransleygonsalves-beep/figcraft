@@ -175,6 +175,7 @@ fn wants_data(p: &Value) -> bool {
 /// the active document as an experimental `.fig` copy without changing its native save state.
 /// Without a path the file comes back as base64 `data` for the caller to deliver (#969).
 fn save_to(s: &mut Session, path: Option<String>) -> Result<Value> {
+    crate::live::refuse_while_loading(s.doc()?, "Saving a copy")?;
     if let Some(path) = path.as_deref().filter(|p| ext(p) == "fig") {
         return export_fig(s, &json!({"path": path}));
     }
