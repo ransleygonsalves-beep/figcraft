@@ -64,6 +64,7 @@ use crate::{DocState, EngineError, Result, Session, TextEdit, ViewState, bad, sp
 mod events;
 mod host;
 mod join;
+mod pictures;
 mod sync;
 mod types;
 
@@ -116,6 +117,8 @@ pub struct Live {
     synced: Option<Arc<Document>>,
     /// Server batches waiting for a gesture or preview on the session document to end.
     deferred: Vec<ServerMsg>,
+    /// The pictures asked for from a server that keeps them apart.
+    pictures: pictures::Pictures,
     /// Nesting of [`Session::grouped`] on the session document: its edits sync once, at the end.
     hold: u32,
     /// The address of the server this session's file was published to, or is yours on (empty

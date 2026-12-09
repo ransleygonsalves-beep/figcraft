@@ -176,6 +176,18 @@ impl Backend for Store {
         })
     }
 
+    fn keeps_images(&self) -> bool {
+        true
+    }
+
+    fn keep_image(&mut self, file: &str, key: &str, bytes: &[u8]) -> Result<(), String> {
+        Store::keep_image(self, file, key, bytes)
+    }
+
+    fn image(&mut self, file: &str, key: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        Store::image(self, file, key)
+    }
+
     fn changed(&mut self, file: &str, server: &mut Server) {
         let journal = server.take_journal();
         if journal.is_empty() {

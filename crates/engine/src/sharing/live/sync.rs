@@ -132,6 +132,16 @@ impl Session {
                     return;
                 }
             }
+            // Pictures asked for: filled in, not an edit.
+            if let ServerMsg::Images(images) = m {
+                let filled = client.fill_images(images.clone());
+                live.pictures.arrived(&images, &filled);
+                continue;
+            }
+            // A welcome again after a drop: what was asked for before is lost with the connection.
+            if matches!(m, ServerMsg::Welcome { .. }) {
+                live.pictures.restart();
+            }
             match client.receive(m, &EngineRecompute) {
                 Ok(more) => out.extend(more),
                 Err(e) => {
@@ -144,6 +154,7 @@ impl Session {
                 }
             }
         }
+        out.extend(live.pictures.requests(client.missing_images()));
         let doc = Arc::new(client.document().clone());
         // Edits the server refused were rolled back: say why (the UI's toast).
         let notices: Vec<String> = client.take_notices().iter().map(figcraft_collab::Notice::message).collect();

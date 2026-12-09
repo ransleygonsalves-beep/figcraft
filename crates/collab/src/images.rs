@@ -79,6 +79,14 @@ pub fn has_stubs(changes: &[Change]) -> bool {
     })
 }
 
+/// Whether a picture under `key` goes apart: a content-hash key.
+pub fn goes_apart(key: &str) -> bool {
+    ImageData::claims_content_hash(key)
+}
+
+/// The largest picture kept or sent.
+pub const MAX_PICTURE_BYTES: u64 = ImageData::MAX_BYTES;
+
 /// Whether `bytes` are the picture `key` names (its content hash).
 pub fn bytes_match(key: &str, bytes: &[u8]) -> bool {
     ImageData::claims_content_hash(key) && !bytes.is_empty() && docprops::sha256_hex(bytes) == key

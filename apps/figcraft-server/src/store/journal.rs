@@ -52,7 +52,9 @@ impl Store {
             return Ok(server);
         }
         let dir = self.dir(file);
-        let (generation, state) = disk::decode_snapshot(&disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap())?)?;
+        let (generation, mut state) = disk::decode_snapshot(&disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap())?)?;
+        // Saved before pictures went apart: they go apart now, and the snapshot is rewritten.
+        let mut moved = self.take_images_out(file, &mut state).map_err(|e| format!("its pictures couldn't be kept apart: {e}"))?;
         let mut server = Server::restore(state, "", self.cfg.core).map_err(|e| format!("the snapshot can't be used: {e}"))?;
         let mut issues = Vec::new();
         let mut fresh_log = true;
@@ -77,7 +79,8 @@ impl Store {
         match read {
             Ok(log) if log.generation == generation => {
                 fresh_log = false;
-                for entry in log.entries {
+                for mut entry in log.entries {
+                    moved += self.take_images_out_of_entry(file, &mut entry).map_err(|e| format!("its pictures couldn't be kept apart: {e}"))?;
                     if let Err(e) = server.replay(entry) {
                         issues.push(format!("file {file}: its log stops making sense after {kept} entries ({e}); the rest was dropped"));
                         fresh_log = true;
@@ -96,7 +99,8 @@ impl Store {
             Ok(log) => {
                 let before = server.seq();
                 let mut stopped = None;
-                for entry in log.entries {
+                for mut entry in log.entries {
+                    moved += self.take_images_out_of_entry(file, &mut entry).map_err(|e| format!("its pictures couldn't be kept apart: {e}"))?;
                     if let Err(e) = server.replay(entry) {
                         stopped = Some(e);
                         break;
@@ -121,6 +125,10 @@ impl Store {
         for i in issues {
             log::warn!("{i}");
             self.note(i);
+        }
+        if moved > 0 {
+            log::info!("event=pictures_apart file={file} count={moved}");
+            fresh_log = true;
         }
         server.journaling(true);
         let file_handle = OpenOptions::new().append(true).open(dir.join(LOG));

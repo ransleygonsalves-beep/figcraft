@@ -61,6 +61,7 @@ mod journal;
 mod library;
 mod links;
 mod members;
+mod pictures;
 pub(crate) mod team;
 mod versions;
 
@@ -292,6 +293,8 @@ struct Entry {
     log: Option<Log>,
     /// Its snapshot's and log's bytes on disk (what was written; pending records not yet).
     bytes: u64,
+    /// Its pictures' bytes on disk ([`pictures`]).
+    images: u64,
     /// When it was last compacted to make room (seconds since 1970).
     forced: u64,
     /// Closed lately: its session kept loaded ([`PARK_FOR`]).
@@ -635,8 +638,9 @@ impl Store {
             log::info!("file at {}: its log isn't of its snapshot's generation; it is replayed over it when the file opens", path.display());
         }
         let bytes = [SNAPSHOT, LOG].iter().filter_map(|n| fs::metadata(path.join(n)).ok()).map(|m| m.len()).sum();
+        let images = pictures::images_bytes(path);
         let opened_written = meta.opened;
-        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written, opened_by_dirty: false, doc_name: None })
+        Ok(Entry { meta, links, log: None, bytes, images, forced: 0, parked: None, opened_written, opened_by_dirty: false, doc_name: None })
     }
 
     /// The server key (for managing files).
@@ -678,9 +682,10 @@ impl Store {
         self.files.get_mut(id).ok_or_else(|| "this file isn't on the server (it may have been removed)".to_string())
     }
 
-    /// A file's bytes on disk (its snapshot and log), with the log records not written yet.
+    /// A file's bytes on disk (its snapshot, log and pictures), with the log records not written
+    /// yet.
     fn bytes(&self, id: &str) -> u64 {
-        self.files.get(id).map_or(0, |e| e.bytes + e.log.as_ref().map_or(0, |l| l.pending.len() as u64))
+        self.files.get(id).map_or(0, |e| e.bytes + e.images + e.log.as_ref().map_or(0, |l| l.pending.len() as u64))
     }
 
     /// When a file published without the key is deleted unless someone opens it.

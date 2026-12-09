@@ -452,6 +452,8 @@ impl Session {
         live.doc_uid = Some(uid);
         live.tab = Some(uid);
         live.synced = synced;
+        live.pictures = super::pictures::Pictures::default();
+        let merged: Vec<ClientMsg> = merged.into_iter().chain(live.pictures.requests(client.missing_images())).collect();
         live.client = Some(client);
         live.deferred.clear();
         live.stranded = None;
