@@ -92,7 +92,7 @@ impl Client {
         let ServerMsg::Welcome { session, client_id, seq, catch_up: CatchUp::Snapshot(snapshot), processed, peers, access, secret } = welcome else {
             return Err(Error::Protocol("expected a welcome with the document".into()));
         };
-        let mut confirmed = Replica::from_snapshot(&snapshot)?;
+        let mut confirmed = Replica::from_snapshot(snapshot)?;
         confirmed.document_mut().set_client_id(client_id);
         let next_id = confirmed.document().next_id();
         Ok(Client {
@@ -640,7 +640,7 @@ impl Client {
                 }
             }
             CatchUp::Snapshot(snapshot) => {
-                let mut confirmed = Replica::from_snapshot(&snapshot)?;
+                let mut confirmed = Replica::from_snapshot(snapshot)?;
                 confirmed.document_mut().set_client_id(self.id);
                 self.confirmed = confirmed;
                 self.seq = seq;

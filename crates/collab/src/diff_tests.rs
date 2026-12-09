@@ -173,9 +173,9 @@ fn snapshots_rebuild_the_same_state() {
     b.styles.push(style("s"));
     let r = diff(&a, &b).unwrap().replica;
     let snap = r.snapshot().unwrap();
-    let back = Replica::from_snapshot(&snap).unwrap();
+    let back = Replica::from_snapshot(snap.clone()).unwrap();
     assert_eq!(back, r);
-    assert!(Replica::from_snapshot(&[]).is_err(), "a snapshot needs a page");
+    assert!(Replica::from_snapshot(Vec::new()).is_err(), "a snapshot needs a page");
 }
 
 #[test]

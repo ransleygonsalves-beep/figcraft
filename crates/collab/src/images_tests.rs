@@ -79,7 +79,7 @@ fn older_clients_get_the_bytes_put_back_and_lost_ones_are_named() {
     };
     let mut lost = snapshot.clone();
     assert!(fill(&mut snapshot, &mut |k| kept.get(k).map(|b| Arc::new(b.clone()))).unwrap().is_empty());
-    let back = Replica::from_snapshot(&snapshot).unwrap();
+    let back = Replica::from_snapshot(snapshot.clone()).unwrap();
     assert!(back.document().images[&key].bytes.as_slice() == PICTURE, "an older client reads the whole picture");
     assert_eq!(fill(&mut lost, &mut |_| None).unwrap(), vec![key]);
 }

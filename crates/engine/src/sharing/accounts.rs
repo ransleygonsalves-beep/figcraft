@@ -592,7 +592,7 @@ fn fetch_version(s: &mut Session, cmd: &str, p: &Value) -> Result<(VersionInfo, 
     let Some(AccountReply::Version { info, snapshot }) = replies.into_iter().next() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
-    let replica = Replica::from_snapshot(&snapshot).map_err(|e| EngineError::Other(format!("the version can't be read: {e}")))?;
+    let replica = Replica::from_snapshot(snapshot).map_err(|e| EngineError::Other(format!("the version can't be read: {e}")))?;
     let mut doc = replica.document().clone();
     // The server keeps pictures apart: the ones the open file has already arrived fill the
     // version's stubs (one only an older version shows arrives once it is restored).

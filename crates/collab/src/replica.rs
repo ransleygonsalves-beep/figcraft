@@ -70,16 +70,16 @@ impl Replica {
         Replica { doc, positions }
     }
 
-    /// Rebuild a replica from a [`snapshot`](Self::snapshot).
-    pub fn from_snapshot(changes: &[Change]) -> Result<Replica, Error> {
+    /// Rebuild a replica from a [`snapshot`](Self::snapshot). It takes the changes, so a large
+    /// file's snapshot isn't copied on the way in (upstream #2041).
+    pub fn from_snapshot(changes: Vec<Change>) -> Result<Replica, Error> {
         Self::from_snapshot_leaving_out(changes).map(|(r, _)| r)
     }
 
     /// [`from_snapshot`](Self::from_snapshot), and how many image entries it left out: a
     /// snapshot saved before the image checks may hold one they refuse, and opens without it.
-    pub(crate) fn from_snapshot_leaving_out(changes: &[Change]) -> Result<(Replica, usize), Error> {
+    pub(crate) fn from_snapshot_leaving_out(mut changes: Vec<Change>) -> Result<(Replica, usize), Error> {
         let mut r = Replica { doc: Document::without_pages(""), positions: Positions::new() };
-        let mut changes = changes.to_vec();
         let left_out = r.apply_kept(&mut changes, Change::is_image)?;
         if r.doc.pages.is_empty() {
             return Err(Error::Invalid("a snapshot needs a page".into()));
