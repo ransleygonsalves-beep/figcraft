@@ -177,6 +177,18 @@ impl ImageData {
     /// `.sketch` file, an image file a REST import reads, an image entry from a live session.
     pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
+    /// An image whose bytes aren't here yet: a team server keeps pictures apart from the
+    /// document and sends them when asked, so a document can name a picture (by its content
+    /// hash) and know its size before its bytes arrive. Nothing draws until they do.
+    pub fn stub(width: u32, height: u32) -> ImageData {
+        ImageData { bytes: Arc::new(Vec::new()), width, height }
+    }
+
+    /// Whether this is a [`stub`](Self::stub): its bytes are still to come.
+    pub fn is_stub(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
     /// Whether `key` claims to be a content hash: 64 hex digits, the shape of the sha256 hex
     /// `figcraft_format::image_hash` makes. Bytes stored under such a key must hash to it.
     pub fn claims_content_hash(key: &str) -> bool {

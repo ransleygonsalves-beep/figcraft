@@ -244,8 +244,11 @@ impl<T: Keyed> List<T> {
 struct ImageValue {
     width: u32,
     height: u32,
-    /// The encoded file (PNG, JPEG…), base64.
-    bytes: String,
+    /// The encoded file (PNG, JPEG…), base64. Absent: a stub ([`ImageData::stub`]), only under a
+    /// content-hash key and only for clients that fetch pictures on their own
+    /// (`message::IMAGES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<String>,
 }
 
 /// Largest image side: JPEG and GIF size fields are 16-bit; PNG can claim more, but no
@@ -255,7 +258,7 @@ struct ImageValue {
 pub(crate) const MAX_IMAGE_SIDE: u32 = 65_535;
 
 /// Lowercase sha256 hex, the same form `figcraft_format::image_hash` produces.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -263,17 +266,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// already holds an image can't be given other bytes. A key always names the same bytes
 /// (producers key images by their bytes; the REST importer's placeholder keys always hold the
 /// same grey picture), so nobody can swap the picture under a key someone else added.
+///
+/// A stub and the bytes of the same content-hash key are the same picture: bytes fill a stub,
+/// and a stub over bytes keeps the bytes.
 fn image_for(held: Option<&ImageData>, key: &str, value: &Json) -> Result<ImageData, Error> {
     let img = image_of(key, value)?;
-    if held.is_some_and(|old| old.bytes != img.bytes) {
-        return Err(Error::Invalid(format!("image: {key} already holds other bytes")));
+    match held {
+        Some(old) if !old.is_stub() && img.is_stub() => Ok(old.clone()),
+        Some(old) if !old.is_stub() && old.bytes != img.bytes => Err(Error::Invalid(format!("image: {key} already holds other bytes"))),
+        _ => Ok(img),
     }
-    Ok(img)
 }
 
-/// The JSON value an image entry carries: its size and its encoded bytes in base64.
-fn image_json(img: &ImageData) -> Result<Json, Error> {
-    Json::of(&ImageValue { width: img.width, height: img.height, bytes: base64::engine::general_purpose::STANDARD.encode(img.bytes.as_slice()) })
+/// Whether `a` and `b` are the same picture: the same bytes, or (under a content-hash key, the
+/// only kind a stub has) the same size where one of them is a stub.
+pub(crate) fn same_image(a: &ImageData, b: &ImageData) -> bool {
+    a.width == b.width && a.height == b.height && (Arc::ptr_eq(&a.bytes, &b.bytes) || a.is_stub() || b.is_stub() || a.bytes == b.bytes)
+}
+
+/// The JSON value an image entry carries: its size and its encoded bytes in base64 (none for a
+/// stub).
+pub(crate) fn image_json(img: &ImageData) -> Result<Json, Error> {
+    let bytes = (!img.is_stub()).then(|| base64::engine::general_purpose::STANDARD.encode(img.bytes.as_slice()));
+    Json::of(&ImageValue { width: img.width, height: img.height, bytes })
 }
 
 /// The image a change carries, validated as a collaborator's claim (an invalid entry
@@ -299,11 +314,18 @@ pub(crate) fn image_within(key: &str, value: &Json, max_bytes: u64) -> Result<Im
     if v.width > MAX_IMAGE_SIDE || v.height > MAX_IMAGE_SIDE {
         return Err(Error::Invalid(format!("image: {}×{} passes the {} a side may be", v.width, v.height, MAX_IMAGE_SIDE)));
     }
+    let Some(text) = v.bytes else {
+        // A stub names its picture by content hash, so its bytes can be checked when they come.
+        if !ImageData::claims_content_hash(key) {
+            return Err(Error::Invalid(format!("image: {key} has no bytes and isn't a content hash")));
+        }
+        return Ok(ImageData::stub(v.width, v.height));
+    };
     let max_encoded = (max_bytes / 3).saturating_mul(4).saturating_add(4);
-    if u64::try_from(v.bytes.len()).unwrap_or(u64::MAX) > max_encoded {
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > max_encoded {
         return Err(Error::Invalid(format!("image: base64 text longer than {max_encoded} bytes for {max_bytes} of bytes")));
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(v.bytes.as_bytes()).map_err(|e| Error::Invalid(format!("image: {e}")))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| Error::Invalid(format!("image: {e}")))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(Error::Invalid(format!("image: {} bytes pass the {max_bytes} an image may be", bytes.len())));
     }
@@ -385,14 +407,7 @@ pub(crate) fn diff(a: &Document, b: &Document, out: &mut Vec<Change>) -> Result<
     COLLECTIONS.diff(a, b, out)?;
     VARIABLES.diff(a, b, out)?;
     diff_map(&a.dev_snapshots, &b.dev_snapshots, |x, y| Arc::ptr_eq(x, y) || x == y, |k| Entry::DevSnapshot(*k), Json::of, out)?;
-    diff_map(
-        &a.images,
-        &b.images,
-        |x, y| x.width == y.width && x.height == y.height && (Arc::ptr_eq(&x.bytes, &y.bytes) || x.bytes == y.bytes),
-        |k| Entry::Image(k.clone()),
-        image_json,
-        out,
-    )?;
+    diff_map(&a.images, &b.images, same_image, |k| Entry::Image(k.clone()), image_json, out)?;
     diff_map(&a.votes, &b.votes, |x, y| x == y, |k| Entry::Ballot(k.clone()), Json::of, out)
 }
 

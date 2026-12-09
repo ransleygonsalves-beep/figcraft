@@ -3,8 +3,9 @@
 //! while the connection is down.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
-use figcraft_doc::{Document, NodeId};
+use figcraft_doc::{Document, ImageData, NodeId};
 
 use crate::change::{Change, Prop};
 use crate::history::{BACK, BatchKind, FWD, Notice, Step, Touches};
@@ -130,6 +131,38 @@ impl Client {
     /// (it allocates ids in this client's space) and hand it to [`edit`](Self::edit).
     pub fn document(&self) -> &Document {
         self.view.document()
+    }
+
+    /// The pictures the document names whose bytes aren't here yet (stubs from a server that keeps
+    /// pictures apart): what to ask for with [`ClientMsg::Images`].
+    pub fn missing_images(&self) -> Vec<String> {
+        let doc = self.view.document();
+        doc.images.iter().filter(|(key, img)| img.is_stub() && ImageData::claims_content_hash(key)).map(|(key, _)| key.clone()).collect()
+    }
+
+    /// Fill in pictures that arrived ([`ServerMsg::Images`]): bytes that are what their key hashes
+    /// to replace that key's stub, here and in every state the document is rebuilt from, so they
+    /// stay through later changes. Filling isn't an edit: nothing is sent and the history doesn't
+    /// change. The keys filled.
+    pub fn fill_images(&mut self, images: Vec<crate::message::ImageBytes>) -> Vec<String> {
+        let mut filled = Vec::new();
+        for img in images {
+            if !crate::images::bytes_match(&img.key, &img.bytes) {
+                continue;
+            }
+            let bytes = Arc::new(img.bytes);
+            let mut any = false;
+            for replica in [&mut self.confirmed, &mut self.view] {
+                if let Some(held) = replica.document_mut().images.get_mut(&img.key).filter(|h| h.is_stub()) {
+                    held.bytes = bytes.clone();
+                    any = true;
+                }
+            }
+            if any {
+                filled.push(img.key);
+            }
+        }
+        filled
     }
 
     /// The optimistic state (document and positions).
@@ -469,7 +502,8 @@ impl Client {
             | ServerMsg::Hosting(_)
             | ServerMsg::Reported { .. }
             | ServerMsg::Resolved { .. }
-            | ServerMsg::Account(_) => Ok(Vec::new()),
+            | ServerMsg::Account(_)
+            | ServerMsg::Images(_) => Ok(Vec::new()),
             ServerMsg::Welcome { .. } if self.online => Err(Error::Protocol("already joined".into())),
             ServerMsg::Welcome { session, client_id, seq, catch_up, processed, peers, access, secret } => {
                 if session != self.session || client_id != self.id {

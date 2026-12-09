@@ -467,6 +467,7 @@ impl Server {
                 Vec::new()
             }
             ClientMsg::Ping => vec![Outgoing::To(from, ServerMsg::Pong)],
+            ClientMsg::Images { keys } => self.images(from, &keys),
             ClientMsg::Manage(_)
             | ClientMsg::Admin(_)
             | ClientMsg::OpenLibrary(_)
@@ -482,6 +483,20 @@ impl Server {
                 vec![Outgoing::To(from, ServerMsg::Refused { reason: "managing files and libraries needs a connection of its own".into() })]
             }
         }
+    }
+
+    /// The pictures `keys` names, from the document (a server that keeps pictures apart answers
+    /// before this does): empty bytes for what it hasn't got, in parts of at most a message's
+    /// size.
+    fn images(&self, from: u32, keys: &[String]) -> Vec<Outgoing> {
+        let found = keys.iter().take(crate::message::MAX_IMAGE_KEYS).map(|key| {
+            let bytes = self.document().images.get(key).filter(|img| !img.is_stub()).map(|img| img.bytes.as_ref().clone()).unwrap_or_default();
+            crate::message::ImageBytes { key: key.clone(), bytes }
+        });
+        crate::message::image_parts(found, self.limits.max_message_bytes)
+            .into_iter()
+            .map(|part| Outgoing::To(from, ServerMsg::Images(part)))
+            .collect()
     }
 
     /// Client `from` is called `name` from now on (cleaned): everyone, itself too, hears it as its
