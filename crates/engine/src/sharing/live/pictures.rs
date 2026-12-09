@@ -47,10 +47,26 @@ impl Pictures {
         }
     }
 
+    /// How many of `missing` are still on their way (the server had the rest).
+    pub(crate) fn loading(&self, missing: &[String]) -> usize {
+        missing.iter().filter(|k| !self.lost.contains(*k)).count()
+    }
+
     /// The connection started again: nothing asked for is on its way any more.
     pub(crate) fn restart(&mut self) {
         self.asked.clear();
     }
+}
+
+/// `missing` with the pictures `page` shows first, so the page in front fills in before the rest.
+pub(crate) fn page_first(doc: &figcraft_doc::Document, page: Option<figcraft_doc::NodeId>, mut missing: Vec<String>) -> Vec<String> {
+    let Some(page) = page else { return missing };
+    let mut shown = BTreeSet::new();
+    for n in doc.subtree(page).into_iter().filter_map(|id| doc.node(id)) {
+        figcraft_doc::node_images(n, &mut shown);
+    }
+    missing.sort_by_key(|k| !shown.contains(k));
+    missing
 }
 
 /// The pictures `doc`'s layers show whose bytes haven't arrived from the team's server yet.

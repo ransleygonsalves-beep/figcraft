@@ -709,6 +709,8 @@ mod pan_bench_tests;
 #[cfg(test)]
 mod perspective_tests;
 #[cfg(test)]
+mod placeholder_tests;
+#[cfg(test)]
 mod progressive_tests;
 #[cfg(test)]
 mod render_depth_tests;

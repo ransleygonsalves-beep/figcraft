@@ -447,6 +447,7 @@ impl Session {
         {
             self.set_tool(ToolId::Move);
         }
+        let page = self.docs.iter().find(|d| d.uid == uid).map(|d| d.page);
         let Some(live) = self.live.sessions.get_mut(&id) else { return };
         let doc = client.document();
         if let Some(info) = live.info.as_mut() {
@@ -457,7 +458,8 @@ impl Session {
         live.tab = Some(uid);
         live.synced = synced;
         live.pictures = pictures;
-        let merged: Vec<ClientMsg> = merged.into_iter().chain(live.pictures.requests(client.missing_images())).collect();
+        let merged: Vec<ClientMsg> =
+            merged.into_iter().chain(live.pictures.requests(super::pictures::page_first(client.document(), page, client.missing_images()))).collect();
         live.client = Some(client);
         live.deferred.clear();
         live.stranded = None;

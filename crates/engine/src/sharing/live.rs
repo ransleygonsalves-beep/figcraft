@@ -68,6 +68,8 @@ mod picture_cache;
 #[cfg(test)]
 pub(crate) use picture_cache::write as picture_cache_write_for_tests;
 mod pictures;
+#[cfg(test)]
+pub(crate) use pictures::page_first;
 pub use pictures::pictures_pending;
 pub(crate) use pictures::refuse_while_loading;
 mod sync;

@@ -41,6 +41,8 @@ fn a_team_files_pictures_arrive_after_it_opens_and_saving_waits_for_them() {
     s.live_poll();
     assert!(s.doc().unwrap().images[&key].is_stub(), "the file opens before its picture");
     assert_eq!(crate::live::pictures_pending(s.doc().unwrap()), 1);
+    assert_eq!(s.live_pictures_loading(), 1, "the note says one is on its way");
+    assert_eq!(s.live_summary()["picturesLoading"], 1);
     let asked: Vec<ClientMsg> = script.lock().unwrap().msgs.clone();
     assert!(asked.contains(&ClientMsg::Images { keys: vec![key.clone()] }), "it asked for the picture: {asked:?}");
     let e = s.execute("file.saveAs", &json!({"data": true})).unwrap_err().to_string();
@@ -51,6 +53,7 @@ fn a_team_files_pictures_arrive_after_it_opens_and_saving_waits_for_them() {
     s.live_poll();
     assert_eq!(s.doc().unwrap().images[&key].bytes.as_slice(), bytes.as_slice());
     assert_eq!(crate::live::pictures_pending(s.doc().unwrap()), 0);
+    assert_eq!(s.live_pictures_loading(), 0, "the note goes once it arrived");
     assert!(s.execute("file.saveAs", &json!({"data": true})).is_ok());
     // An edit after it sends no picture back.
     s.execute("shape.ellipse", &json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
@@ -101,4 +104,22 @@ fn pictures_kept_on_this_computer_open_with_the_file_and_damaged_ones_are_fetche
     s.live_poll();
     assert_eq!(std::fs::read(dir.join(&damaged)).unwrap(), other);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_page_in_front_asks_for_its_pictures_first() {
+    let mut doc = Document::new("Pages");
+    let first = doc.first_page().unwrap();
+    let second = doc.add_page("Second");
+    let mut keys = Vec::new();
+    for (i, page) in [first, second].into_iter().enumerate() {
+        let b = vec![i as u8; 100];
+        let key = figcraft_format::image_hash(&b);
+        let r = doc.create(page, NodeKind::Rectangle, "Photo", 0.0, 0.0, 10.0, 10.0).unwrap();
+        doc.node_mut(r).unwrap().fills = vec![Paint::image(key.clone(), ImageScaleMode::Fill)];
+        keys.push(key);
+    }
+    let missing = keys.clone();
+    assert_eq!(crate::live::page_first(&doc, Some(second), missing.clone())[0], keys[1]);
+    assert_eq!(crate::live::page_first(&doc, Some(first), missing)[0], keys[0]);
 }
