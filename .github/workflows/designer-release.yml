@@ -109,7 +109,9 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-15
+    # macos-14: GitHub's macos-15 runners were often unavailable (jobs cancelled before a runner
+    # took them, December 2026). The app targets macOS 11 and later either way.
+    runs-on: macos-14
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
@@ -253,9 +255,15 @@ jobs:
 
           FigCraft tells you when a newer build is out here; download and install it the same way.
           NOTES
-          gh release create "v$VERSION" --repo "$REPO" --target "$SHA" --draft \
-            --title "FigCraft v$VERSION (designer build)" --notes-file notes.md \
-            figcraft-* SHA256SUMS.txt
+          # Run again by hand for a version already released (to add a desktop build that didn't
+          # come): this run's files replace the release's, so its checksums still match.
+          if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" --repo "$REPO" --clobber figcraft-* SHA256SUMS.txt
+          else
+            gh release create "v$VERSION" --repo "$REPO" --target "$SHA" --draft \
+              --title "FigCraft v$VERSION (designer build)" --notes-file notes.md \
+              figcraft-* SHA256SUMS.txt
+          fi
 
   # The desktop apps join the release once built. It runs whatever the desktop jobs did: a
   # cancelled macOS job leaves the Windows files attached, and re-running it adds the Mac files.
