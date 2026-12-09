@@ -15,9 +15,18 @@ const IN_FLIGHT: usize = 2 * MAX_IMAGE_KEYS;
 pub(crate) struct Pictures {
     asked: BTreeSet<String>,
     lost: BTreeSet<String>,
+    /// Looked for in this computer's cache already.
+    looked: BTreeSet<String>,
 }
 
 impl Pictures {
+    /// The `missing` pictures this computer keeps in `cache` (each key looked for once).
+    pub(crate) fn kept_here(&mut self, cache: Option<&std::path::Path>, missing: &[String]) -> Vec<ImageBytes> {
+        let Some(dir) = cache else { return Vec::new() };
+        let fresh: Vec<String> = missing.iter().filter(|k| self.looked.insert((*k).clone())).cloned().collect();
+        super::picture_cache::read(dir, &fresh)
+    }
+
     /// Requests for the `missing` pictures not asked for yet (or lost), keeping at most
     /// [`IN_FLIGHT`] unanswered.
     pub(crate) fn requests(&mut self, missing: Vec<String>) -> Vec<ClientMsg> {

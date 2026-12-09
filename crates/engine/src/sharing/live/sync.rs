@@ -136,6 +136,11 @@ impl Session {
             if let ServerMsg::Images(images) = m {
                 let filled = client.fill_images(images.clone());
                 live.pictures.arrived(&images, &filled);
+                // Kept on this computer for next time.
+                if let Some(dir) = self.live.picture_cache.as_deref() {
+                    let kept: Vec<_> = images.into_iter().filter(|i| filled.contains(&i.key)).collect();
+                    super::picture_cache::write(dir, &kept);
+                }
                 continue;
             }
             // A welcome again after a drop: what was asked for before is lost with the connection.

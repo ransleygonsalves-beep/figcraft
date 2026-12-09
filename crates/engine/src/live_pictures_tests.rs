@@ -60,3 +60,45 @@ fn a_team_files_pictures_arrive_after_it_opens_and_saving_waits_for_them() {
     relay(&script, &mut server, ada);
     assert!(server.document().images[&key].is_stub(), "the server still holds only the stub");
 }
+
+#[test]
+fn pictures_kept_on_this_computer_open_with_the_file_and_damaged_ones_are_fetched_again() {
+    let bytes: Vec<u8> = (0..3_000u32).map(|i| (i % 241) as u8).collect();
+    let key = figcraft_format::image_hash(&bytes);
+    let other: Vec<u8> = (0..2_000u32).map(|i| (i % 239) as u8).collect();
+    let damaged = figcraft_format::image_hash(&other);
+    let dir = std::env::temp_dir().join(format!("figcraft-picture-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::live::picture_cache_write_for_tests(&dir, &[ImageBytes { key: key.clone(), bytes: bytes.clone() }]);
+    std::fs::write(dir.join(&damaged), b"not the picture").unwrap();
+
+    let mut doc = Document::new("Photos");
+    let page = doc.first_page().unwrap();
+    for (k, b) in [(&key, &bytes), (&damaged, &other)] {
+        let r = doc.create(page, NodeKind::Rectangle, "Photo", 0.0, 0.0, 40.0, 30.0).unwrap();
+        doc.node_mut(r).unwrap().fills = vec![Paint::image(k.clone(), ImageScaleMode::Fill)];
+        doc.images.insert(k.clone(), ImageData { bytes: Arc::new(b.clone()), width: 40, height: 30 });
+    }
+    doc.repair();
+    let mut state = Server::new(doc, "", Limits::default()).state().unwrap();
+    figcraft_collab::images::take_out_of_state(&mut state, &mut |_, _| Ok(())).unwrap();
+    let mut server = Server::restore(state, "", Limits::default()).unwrap();
+    let ClientMsg::Hello(h) = Client::hello("f", "", "Ada", "") else { panic!("no hello") };
+    let (ada, outs) = server.join(h).unwrap();
+    let w = outs.into_iter().find_map(|o| if let Outgoing::To(_, w @ ServerMsg::Welcome { .. }) = o { Some(w) } else { None }).unwrap();
+
+    let (mut s, script) = session();
+    s.live.set_picture_cache(dir.clone());
+    s.execute("collab.join", &json!({"link": "figcraft://join?host=a:1&file=f&token=t"})).unwrap();
+    push(&script, vec![Event::Welcome { info: info(Role::Guest, ada), peers: vec![] }, Event::Sync(w)]);
+    s.live_poll();
+    assert_eq!(s.doc().unwrap().images[&key].bytes.as_slice(), bytes.as_slice(), "the kept picture opens with the file");
+    assert!(s.doc().unwrap().images[&damaged].is_stub(), "a damaged copy isn't shown");
+    let asked: Vec<ClientMsg> = script.lock().unwrap().msgs.clone();
+    assert!(asked.contains(&ClientMsg::Images { keys: vec![damaged.clone()] }), "only the damaged one is asked for: {asked:?}");
+    // It arrives and is kept for next time.
+    push(&script, vec![Event::Sync(ServerMsg::Images(vec![ImageBytes { key: damaged.clone(), bytes: other.clone() }]))]);
+    s.live_poll();
+    assert_eq!(std::fs::read(dir.join(&damaged)).unwrap(), other);
+    let _ = std::fs::remove_dir_all(&dir);
+}
