@@ -48,8 +48,10 @@ pub struct Client {
     confirmed: Replica,
     seq: u64,
     pending: VecDeque<Pending>,
-    /// `confirmed` with the pending batches applied: what the user sees and edits.
-    view: Replica,
+    /// `confirmed` with the pending batches applied: what the user sees and edits. `None` when
+    /// `pending` is empty (in which case `confirmed` *is* the view, avoiding a full `Replica` and
+    /// `Document` clone on every incoming remote batch).
+    view: Option<Replica>,
     next_batch: u64,
     /// Ids below this were handed out; rebuilding the view never hands them out again.
     next_id: NodeId,
@@ -90,14 +92,14 @@ impl Client {
         let ServerMsg::Welcome { session, client_id, seq, catch_up: CatchUp::Snapshot(snapshot), processed, peers, access, secret } = welcome else {
             return Err(Error::Protocol("expected a welcome with the document".into()));
         };
-        let mut confirmed = Replica::from_snapshot(&snapshot)?;
+        let mut confirmed = Replica::from_snapshot(snapshot)?;
         confirmed.document_mut().set_client_id(client_id);
         let next_id = confirmed.document().next_id();
         Ok(Client {
             session,
             id: client_id,
             secret,
-            view: confirmed.clone(),
+            view: None,
             confirmed,
             seq,
             pending: VecDeque::new(),
@@ -130,13 +132,13 @@ impl Client {
     /// The document as this user sees it (server state plus their unconfirmed edits). Edit a copy
     /// (it allocates ids in this client's space) and hand it to [`edit`](Self::edit).
     pub fn document(&self) -> &Document {
-        self.view.document()
+        self.view().document()
     }
 
     /// The pictures the document names whose bytes aren't here yet (stubs from a server that keeps
     /// pictures apart): what to ask for with [`ClientMsg::Images`].
     pub fn missing_images(&self) -> Vec<String> {
-        let doc = self.view.document();
+        let doc = self.document();
         doc.images.iter().filter(|(key, img)| img.is_stub() && ImageData::claims_content_hash(key)).map(|(key, _)| key.clone()).collect()
     }
 
@@ -152,7 +154,8 @@ impl Client {
             }
             let bytes = Arc::new(img.bytes);
             let mut any = false;
-            for replica in [&mut self.confirmed, &mut self.view] {
+            // The view is its own copy only while edits wait (else it is the confirmed state).
+            for replica in std::iter::once(&mut self.confirmed).chain(self.view.as_mut()) {
                 if let Some(held) = replica.document_mut().images.get_mut(&img.key).filter(|h| h.is_stub()) {
                     held.bytes = bytes.clone();
                     any = true;
@@ -167,7 +170,11 @@ impl Client {
 
     /// The optimistic state (document and positions).
     pub fn view(&self) -> &Replica {
-        &self.view
+        self.view.as_ref().unwrap_or(&self.confirmed)
+    }
+
+    fn view_mut(&mut self) -> &mut Replica {
+        self.view.get_or_insert_with(|| self.confirmed.clone())
     }
 
     /// The last confirmed server state.
@@ -236,7 +243,7 @@ impl Client {
     /// [`edit`](Self::edit) with the undo step's label (`None`: not undoable, e.g. a change no
     /// command made; the redo steps stay).
     pub fn edit_with(&mut self, doc: &Document, undo_label: Option<&str>) -> Result<Option<ClientMsg>, Error> {
-        let d = diff(&self.view, doc)?;
+        let d = diff(self.view(), doc)?;
         if d.changes.is_empty() {
             return Ok(None);
         }
@@ -244,11 +251,11 @@ impl Client {
             Some(label) => {
                 let id = self.next_step;
                 self.next_step += 1;
-                Some(Step::new(id, label, self.next_batch, &self.view, &d.replica, &d.changes)?)
+                Some(Step::new(id, label, self.next_batch, self.view(), &d.replica, &d.changes)?)
             }
             None => None,
         };
-        self.view = d.replica;
+        self.view = Some(d.replica);
         self.keep_ids();
         let step_id = step.as_ref().map(|s| s.id);
         if let Some(s) = step {
@@ -265,7 +272,7 @@ impl Client {
     /// Whether `doc` differs from what this client shows only in comment threads (what a comment
     /// link may send; nothing differing counts too).
     pub fn changes_only_comments(&self, doc: &Document) -> bool {
-        diff(&self.view, doc).is_ok_and(|d| d.changes.iter().all(Change::is_comment))
+        diff(self.view(), doc).is_ok_and(|d| d.changes.iter().all(Change::is_comment))
     }
 
     /// Undo the user's last step that still changes something: write back the values it replaced
@@ -302,7 +309,7 @@ impl Client {
         loop {
             let popped = if side == BACK { self.undo.pop() } else { self.redo.pop() };
             let Some(mut step) = popped else { return Ok(Vec::new()) };
-            let changes = match step.toward(side, &self.view) {
+            let changes = match step.toward(side, self.view()) {
                 Ok(c) => c,
                 Err(e) => {
                     // Put it back: nothing was done.
@@ -318,17 +325,17 @@ impl Client {
                 // Everything it changed was changed again by others (or is gone): skip it.
                 continue;
             }
-            let before = self.view.clone();
-            let applied = self.view.apply(&changes, Mode::Lenient)?;
+            let before = self.view().clone();
+            let applied = self.view_mut().apply(&changes, Mode::Lenient)?;
             self.keep_ids();
             step.batch = self.next_batch;
             let kind = if side == BACK { BatchKind::Undo } else { BatchKind::Redo };
             self.queue(changes, kind, Some(step.id));
             // The derived data that follows, as its own batch (possibly empty: it is made again
             // with the undo when that goes out).
-            let follow = self.recomputed(&self.view, before.document(), &applied.touched, recompute)?;
+            let follow = self.recomputed(self.view(), before.document(), &applied.touched, recompute)?;
             if !follow.changes.is_empty() {
-                self.view = follow.replica;
+                self.view = Some(follow.replica);
                 self.keep_ids();
             }
             self.queue(follow.changes, BatchKind::FollowUp, Some(step.id));
@@ -433,7 +440,7 @@ impl Client {
 
     /// Keep allocating in this client's space, after every id already handed out.
     fn keep_ids(&mut self) {
-        let doc = self.view.document_mut();
+        let doc = self.view.as_mut().unwrap_or(&mut self.confirmed).document_mut();
         if doc.client_id() != self.id {
             doc.set_client_id(self.id);
         }
@@ -568,6 +575,11 @@ impl Client {
         if mine.rebased {
             self.repair(&before, &applied.touched, recompute)?;
         }
+        if self.pending.is_empty() {
+            // View now matches confirmed; release the redundant optimistic copy.
+            self.view = None;
+            self.keep_ids();
+        }
         Ok(())
     }
 
@@ -628,7 +640,7 @@ impl Client {
                 }
             }
             CatchUp::Snapshot(snapshot) => {
-                let mut confirmed = Replica::from_snapshot(&snapshot)?;
+                let mut confirmed = Replica::from_snapshot(snapshot)?;
                 confirmed.document_mut().set_client_id(self.id);
                 self.confirmed = confirmed;
                 self.seq = seq;
@@ -689,6 +701,11 @@ impl Client {
     /// replayed learns the values that batch now replaces (not from an undo or redo that waits
     /// to go out: that is made again from the step when it goes).
     fn rebuild(&mut self) {
+        if self.pending.is_empty() {
+            self.view = None;
+            self.keep_ids();
+            return;
+        }
         let mut v = self.confirmed.clone();
         for p in &self.pending {
             let learns = p.kind == BatchKind::Edit || (p.sent && p.kind != BatchKind::FollowUp);
@@ -700,7 +717,7 @@ impl Client {
                 let _ = s.refresh(&pre, &v, &p.changes, p.kind);
             }
         }
-        self.view = v;
+        self.view = Some(v);
         self.keep_ids();
     }
 
@@ -732,7 +749,7 @@ impl Client {
         if changes.is_empty() {
             return Ok(());
         }
-        let _ = self.view.apply(&changes, Mode::Lenient);
+        let _ = self.view_mut().apply(&changes, Mode::Lenient);
         self.keep_ids();
         self.queue(changes, BatchKind::FollowUp, None);
         Ok(())

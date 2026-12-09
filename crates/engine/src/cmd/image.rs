@@ -422,7 +422,7 @@ fn put_one(doc: &mut Document, t: &crate::vectorize::Traced) -> Option<(NodeId, 
         net.translate(-bb.x0, -bb.y0);
         let [r, g, b] = layer.color;
         let vid = doc.alloc_id();
-        let mut v = Node::new(vid, NodeKind::Vector { network: net }, format!("#{r:02X}{g:02X}{b:02X}"), bb.width(), bb.height());
+        let mut v = Node::new(vid, NodeKind::Vector { network: net.into() }, format!("#{r:02X}{g:02X}{b:02X}"), bb.width(), bb.height());
         v.transform = Affine::translate((bb.x0, bb.y0));
         v.fills = vec![Paint::solid(Color::from_rgba8(r, g, b, 255))];
         doc.insert(v, gid, None).ok()?;

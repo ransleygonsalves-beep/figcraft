@@ -70,7 +70,7 @@ fn welcome(raw: &mut Raw, file: &str, token: &str, client_version: Option<&str>)
 
 fn stub_of(w: &ServerMsg, key: &str) -> ImageData {
     let ServerMsg::Welcome { catch_up: CatchUp::Snapshot(s), .. } = w else { panic!("no snapshot") };
-    Replica::from_snapshot(s).unwrap().document().images[key].clone()
+    Replica::from_snapshot(s.to_vec()).unwrap().document().images[key].clone()
 }
 
 #[test]

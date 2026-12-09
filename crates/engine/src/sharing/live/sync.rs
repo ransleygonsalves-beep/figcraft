@@ -117,7 +117,18 @@ impl Session {
         let Some(client) = live.client.as_mut() else { return };
         let mut out = Vec::new();
         let mut waiting = std::mem::take(&mut live.deferred).into_iter();
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
+        let mut processed = 0usize;
         while let Some(m) = waiting.next() {
+            // A burst of large batches keeps the window responsive: at least one per frame, then
+            // the rest waits for the next (live_poll comes back while any wait).
+            #[cfg(not(target_arch = "wasm32"))]
+            if processed > 0 && started.elapsed() >= std::time::Duration::from_millis(12) {
+                live.deferred = std::iter::once(m).chain(waiting).collect();
+                break;
+            }
+            processed += 1;
             // The server no longer knows this client (it restarted without its saved state, say):
             // it welcomed you as someone new. What you did goes on top like after any rejoin.
             if let ServerMsg::Welcome { session, client_id, .. } = &m {

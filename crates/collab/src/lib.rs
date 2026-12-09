@@ -27,6 +27,7 @@ pub mod code;
 mod diff;
 mod docprops;
 pub mod frac;
+mod heap;
 mod history;
 pub mod images;
 pub mod merge;
