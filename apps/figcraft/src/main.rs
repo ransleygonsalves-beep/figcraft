@@ -36,6 +36,8 @@ mod apple_events_tests;
 #[cfg(test)]
 mod args_tests;
 #[cfg(test)]
+mod desktop_team_tests;
+#[cfg(test)]
 mod graphics_tests;
 #[cfg(test)]
 mod recovery_online_tests;
@@ -253,6 +255,11 @@ fn main() -> eframe::Result {
     if let Some(message) = failed_open {
         fig.show_error(message);
     }
+    // A build for a team (its server built in) opens on that team's sign-in screen, as the
+    // team's web page does: new files go to the server, Save keeps a version there.
+    if let Some(team) = desktop_team(option_env!("FIGCRAFT_DEFAULT_SERVER"), option_env!("FIGCRAFT_TEAM_NAME")) {
+        figcraft_ui_egui::sign_in::enter(&mut fig, team);
+    }
     if let Some(link) = &args.join {
         figcraft_ui_egui::live::open_invite(&mut fig, link);
     }
@@ -335,6 +342,16 @@ fn main() -> eframe::Result {
 /// yet) shows the home screen's tips and templates either way.
 fn opens_new_file(first_run: bool, control: bool) -> bool {
     !first_run && control
+}
+
+/// Team mode for a build made for a team: `server` is the `FIGCRAFT_DEFAULT_SERVER` it was built
+/// with (`wss://…`), `name` its `FIGCRAFT_TEAM_NAME` (shown under the sign-in title). A build
+/// without a server, or with an empty one, is the app as usual. The logo the web page shows isn't
+/// fetched here: the card shows the FigCraft name.
+pub(crate) fn desktop_team(server: Option<&str>, name: Option<&str>) -> Option<figcraft_ui_egui::sign_in::Team> {
+    let server = server.map(str::trim).filter(|s| s.starts_with("wss://") || s.starts_with("ws://"))?;
+    let brand_name = name.map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 80 && !n.contains(char::is_control));
+    Some(figcraft_ui_egui::sign_in::Team { server: server.to_string(), brand_name: brand_name.map(str::to_string), logo_url: None })
 }
 
 /// The title bar FigCraft starts with, decided by the shared craft-window crate so every Craft app

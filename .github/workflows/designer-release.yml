@@ -36,6 +36,8 @@ env:
   CRAFT_FONTS_REF: 37827adc41fd165f9a9234ac40f94dbad353aa69
   # The team's server, compiled into every client (see the top of this file).
   FIGCRAFT_DEFAULT_SERVER: ${{ vars.FIGCRAFT_DEFAULT_SERVER }}
+  # The workspace name the desktop app's sign-in screen shows under its title (team mode).
+  FIGCRAFT_TEAM_NAME: ${{ vars.FIGCRAFT_TEAM_NAME }}
   # Trunk builds the browser version (packaging/web/package.sh).
   TRUNK_VERSION: v0.22.1
   CARGO_TERM_COLOR: always
