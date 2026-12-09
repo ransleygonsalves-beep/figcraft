@@ -8,9 +8,10 @@ use crate::*;
 fn node_kind_stays_compact_with_shared_text_and_vector_payloads() {
     use std::mem::size_of;
     // Before wrapping TextData (352 B) and VectorNetwork (72 B) in Shared<T>, NodeKind was 352 B
-    // and Node was 1608 B.
+    // and Node was 1608 B. Upstream's Node then sat at 1400 B; this fork's own layer fields
+    // (Motion keyframes, the perspective effect) add 24 B.
     assert!(size_of::<NodeKind>() <= 144, "NodeKind grew unexpectedly: {} bytes", size_of::<NodeKind>());
-    assert!(size_of::<Node>() <= 1400, "Node grew unexpectedly: {} bytes", size_of::<Node>());
+    assert!(size_of::<Node>() <= 1424, "Node grew unexpectedly: {} bytes", size_of::<Node>());
 }
 
 #[test]
