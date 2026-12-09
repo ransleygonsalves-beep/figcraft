@@ -75,6 +75,18 @@ User-facing docs for accounts: `docs/server.md#accounts-and-version-history`.
   the audit log; the CLI keeps it only in the owner-only settings file.
 - Release builds read the repository variable `FIGCRAFT_DEFAULT_SERVER` (the team's `wss://` URL);
   unset, they have no default server rather than the public one.
+- The desktop app built with that variable opens in team mode, as the team's web page does
+  (`desktop_team` in `apps/figcraft/src/main.rs`): the sign-in screen for that server, new files on
+  the server. `FIGCRAFT_TEAM_NAME` (repository variable) is the name under the sign-in title; the
+  desktop card shows the FigCraft logo (the web page's logo isn't fetched). A local build without
+  the variable is the app as usual.
+- The desktop app keeps a copy of each team file it had open in its settings folder's
+  `Cache/files` (`sharing/live/file_cache.rs`, `Client::kept`/`from_kept`): written when the file's
+  session ends or the app quits, only with nothing waiting for the server (unsent edits go with
+  the recovery copy). `account.open` shows that copy at once and resumes as the same participant,
+  so the server's welcome is a delta from its log (10,000 batches / 64 MB, kept through
+  compaction and restarts); past that it sends the whole file. Pictures stay stubs in the copy and
+  come from `Cache/pictures`.
 
 ### Video: things to keep
 

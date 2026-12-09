@@ -225,9 +225,17 @@ fn recent(s: &mut Session, p: &Value) -> Result<Value> {
 /// Join `file` on `server` with the session `token` for command `cmd`: the new session, which
 /// knows the file it opens before the server answers.
 fn join(s: &mut Session, cmd: &str, server: &str, file: &str, token: &str) -> Result<SessionId> {
-    let id = crate::live::start_join(s, cmd, &account_link(server, file, token), None, None, None)?;
+    // A copy this computer kept opens at once and only what changed since comes from the server.
+    let kept = s.live.kept_file(server, file).and_then(|k| {
+        figcraft_collab::Client::from_kept(k).map_err(|e| log::warn!("a kept copy of a team file couldn't open ({e}); the server's is used")).ok()
+    });
+    let resume = kept.as_ref().map(figcraft_collab::Client::resume);
+    let id = crate::live::start_join(s, cmd, &account_link(server, file, token), None, None, resume)?;
     if let Some(live) = s.live.sessions_mut().find(|l| l.id == id) {
         live.account = Some((server.to_string(), file.to_string()));
+    }
+    if let Some(client) = kept {
+        s.live_open_kept(id, client);
     }
     Ok(id)
 }
