@@ -36,6 +36,22 @@ struct Pending {
     sent: bool,
 }
 
+/// What a [`Client`] keeps between runs of the app ([`Client::kept`]): the confirmed document and
+/// who it was in the session, so coming back asks only for what changed since ([`Client::from_kept`]).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct KeptClient {
+    pub session: u64,
+    pub client_id: u32,
+    pub secret: u64,
+    pub seq: u64,
+    pub next_batch: u64,
+    pub next_id: u64,
+    pub access: Access,
+    /// The confirmed document as a snapshot (pictures that go apart as stubs: see
+    /// [`crate::images`]).
+    pub snapshot: Vec<Change>,
+}
+
 /// One participant's sync state.
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -117,6 +133,65 @@ impl Client {
             notices: Vec::new(),
             access,
         })
+    }
+
+    /// What to keep to come back later as this client ([`from_kept`](Self::from_kept)): `None`
+    /// while edits wait for the server (they go with the app's recovery copy instead).
+    pub fn kept(&self) -> Result<Option<KeptClient>, Error> {
+        if !self.pending.is_empty() {
+            return Ok(None);
+        }
+        let mut snapshot = self.confirmed.snapshot()?;
+        // The pictures are kept apart (this computer's picture cache): stubs here.
+        for c in &mut snapshot {
+            if let Change::Put { entry: crate::Entry::Image(key), value } = c
+                && crate::images::goes_apart(key)
+                && let Some(w) = value.0.get("width").cloned()
+                && let Some(h) = value.0.get("height").cloned()
+            {
+                *value = crate::Json(serde_json::json!({"width": w, "height": h}));
+            }
+        }
+        Ok(Some(KeptClient {
+            session: self.session,
+            client_id: self.id,
+            secret: self.secret,
+            seq: self.seq,
+            next_batch: self.next_batch,
+            next_id: self.next_id.0,
+            access: self.access,
+            snapshot,
+        }))
+    }
+
+    /// A client from what an earlier run kept ([`kept`](Self::kept)), offline: its
+    /// [`reconnect`](Self::reconnect) hello resumes as it, so the server's welcome brings only
+    /// what changed since (or the whole document when the server no longer has that).
+    pub fn from_kept(k: KeptClient) -> Result<Client, Error> {
+        let mut confirmed = Replica::from_snapshot(k.snapshot)?;
+        confirmed.document_mut().set_client_id(k.client_id);
+        let mut client = Client {
+            session: k.session,
+            id: k.client_id,
+            secret: k.secret,
+            view: None,
+            confirmed,
+            seq: k.seq,
+            pending: VecDeque::new(),
+            next_batch: k.next_batch,
+            next_id: NodeId(k.next_id),
+            peers: BTreeMap::new(),
+            presence: BTreeMap::new(),
+            online: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            next_step: 1,
+            history_limit: HISTORY_LIMIT,
+            notices: Vec::new(),
+            access: k.access,
+        };
+        client.keep_ids();
+        Ok(client)
     }
 
     /// This client's id (its node ids are `id << 32 | counter`).

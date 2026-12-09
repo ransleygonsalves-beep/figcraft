@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 
 pub use change::Target;
 pub use change::{Change, DocProp, Entry, Json, Prop};
-pub use client::{Client, HISTORY_LIMIT};
+pub use client::{Client, HISTORY_LIMIT, KeptClient};
 pub use diff::{Diff, diff};
 pub use figcraft_doc::{Document, NodeId};
 pub use history::{BatchKind, Notice};
@@ -151,6 +151,8 @@ mod image_tests;
 mod images_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod kept_client_tests;
 #[cfg(test)]
 mod keyed_list_tests;
 #[cfg(test)]

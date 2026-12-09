@@ -373,6 +373,31 @@ impl Session {
         Ok(())
     }
 
+    /// Session `id` is a team file this computer kept ([`super::file_cache`]): its copy opens in a
+    /// tab of its own at once, as `client`, which resumes as the participant it was. The server's
+    /// welcome then catches it up with only what changed (the client takes it like a welcome back
+    /// after a dropped connection); one that no longer knows it opens the file again in this tab.
+    pub(crate) fn live_open_kept(&mut self, id: SessionId, mut client: Client) {
+        let mut pictures = super::pictures::Pictures::default();
+        client.fill_images(pictures.kept_here(self.live.picture_cache.as_deref(), &client.missing_images()));
+        let mut ds = DocState::new(client.document().clone(), None);
+        ds.mark_saved();
+        let (uid, doc) = (ds.uid, ds.doc.clone());
+        self.active = self.docs.len();
+        self.docs.push(ds);
+        if let Some(why) = limited_by(client.access())
+            && !tool_left(why, self.tool.tool)
+        {
+            self.set_tool(ToolId::Move);
+        }
+        let Some(live) = self.live.sessions.get_mut(&id) else { return };
+        live.doc_uid = Some(uid);
+        live.tab = Some(uid);
+        live.synced = Some(doc);
+        live.pictures = pictures;
+        live.client = Some(client);
+    }
+
     /// Session `id`'s welcome: start the sync client; the host keeps editing the document it
     /// shared, a guest opens the host's file as a new tab (or gets it again in that tab after a
     /// reconnect).

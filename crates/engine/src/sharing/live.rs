@@ -62,6 +62,7 @@ use crate::tools::ToolId;
 use crate::{DocState, EngineError, Result, Session, TextEdit, ViewState, bad, spec};
 
 mod events;
+mod file_cache;
 mod host;
 mod join;
 mod picture_cache;
@@ -292,9 +293,32 @@ pub struct Lives {
     pub(crate) recovering: Vec<crate::online::Recovering>,
     /// Where this computer keeps the pictures it got from team servers ([`picture_cache`]).
     picture_cache: Option<std::path::PathBuf>,
+    /// Where it keeps its copies of the team files it had open ([`file_cache`]).
+    file_cache: Option<std::path::PathBuf>,
 }
 
 impl Lives {
+    /// Keep copies of the team files this app had open in `dir` (the desktop app does this at
+    /// startup), so they open again from this computer and catch up ([`file_cache`]).
+    pub fn set_file_cache(&mut self, dir: std::path::PathBuf) {
+        self.file_cache = Some(dir);
+    }
+
+    /// The copy of team file `file` on `server` this computer keeps ([`file_cache`]).
+    pub(crate) fn kept_file(&self, server: &str, file: &str) -> Option<figcraft_collab::KeptClient> {
+        file_cache::read(self.file_cache.as_deref()?, server, file)
+    }
+
+    /// Keep session `l`'s team file for next time, when it is one and nothing waits for the server.
+    fn keep(&self, l: &Live) {
+        let (Some(dir), Some((server, file)), Some(client)) = (self.file_cache.as_deref(), l.account.as_ref(), l.client.as_ref()) else { return };
+        match client.kept() {
+            Ok(Some(kept)) => file_cache::write(dir, server, file, &kept),
+            Ok(None) => {}
+            Err(e) => log::warn!("a team file's copy couldn't be kept: {e}"),
+        }
+    }
+
     /// Keep the pictures team servers send in `dir` (the desktop app does this at startup); what
     /// is past the cache's size goes, on a thread of its own.
     pub fn set_picture_cache(&mut self, dir: std::path::PathBuf) {
@@ -392,6 +416,9 @@ impl Lives {
     /// End session `id` (stop hosting or leave) and forget it.
     pub(crate) fn end(&mut self, id: SessionId) -> Option<Live> {
         self.leave(id);
+        if let Some(l) = self.sessions.get(&id) {
+            self.keep(l);
+        }
         self.sessions.remove(&id)
     }
 
@@ -414,6 +441,10 @@ impl Lives {
 
 impl Drop for Lives {
     fn drop(&mut self) {
+        // The app is quitting: the team files still open are kept for next time.
+        for l in self.sessions.values() {
+            self.keep(l);
+        }
         for id in std::mem::take(&mut self.sessions).into_keys() {
             self.leave(id);
         }
