@@ -82,7 +82,8 @@ enum Kind {
     /// its client reads comment links.
     Hosting { owns: Option<String>, comments: bool },
     /// Signed in as account `user`, in session `session` (its token's hash).
-    Account { user: u64, session: String },
+    /// `whole_pictures`: an app that doesn't fetch pictures (versions it opens get them back).
+    Account { user: u64, session: String, whole_pictures: bool },
 }
 
 /// A connection whose first message the hub is looking at.
@@ -318,10 +319,10 @@ impl<B: Backend> Hub<B> {
                 let (file, id) = (file.clone(), *id);
                 self.client_message(&file, id, msg, Some(bytes));
             }
-            Some(Kind::Account { user, session }) => match msg {
+            Some(Kind::Account { user, session, whole_pictures }) => match msg {
                 ClientMsg::Account(req) => {
-                    let (user, session) = (*user, session.clone());
-                    self.account(conn, ip, user, &session, req);
+                    let (user, session, whole) = (*user, session.clone(), *whole_pictures);
+                    self.account(conn, ip, (user, &session, whole), req);
                 }
                 ClientMsg::Ping => self.answer(conn, &ServerMsg::Pong),
                 _ => self.kick(&[conn], "only account requests are spoken on this connection"),
@@ -626,9 +627,10 @@ impl<B: Backend> Hub<B> {
         if o.protocol != PROTOCOL {
             return refuse(&c.out, &unsupported(o.protocol));
         }
+        let whole_pictures = !message::fetches_images(&o.client_version);
         match self.backend.open_account(c.ip, o.auth) {
             Ok(opened) => {
-                let kind = Kind::Account { user: opened.user, session: opened.session };
+                let kind = Kind::Account { user: opened.user, session: opened.session, whole_pictures };
                 self.take_in(conn, c, kind, &ServerMsg::Account(Box::new(opened.reply)));
             }
             Err(why) => {
@@ -639,10 +641,20 @@ impl<B: Backend> Hub<B> {
     }
 
     /// A request on an account connection, and what it does to others' connections.
-    fn account(&mut self, conn: u64, ip: IpAddr, user: u64, session: &str, req: AccountReq) {
+    fn account(&mut self, conn: u64, ip: IpAddr, (user, session, whole_pictures): (u64, &str, bool), req: AccountReq) {
+        let version_of = match &req {
+            AccountReq::Version { file, .. } => Some(file.clone()),
+            _ => None,
+        };
         let rooms = &self.rooms;
         let live = |file: &str| rooms.get(file).and_then(|r| r.server.replica().snapshot().ok());
-        let handled = self.backend.account(ip, user, session, req, &live);
+        let mut handled = self.backend.account(ip, user, session, req, &live);
+        // A version for an app that doesn't fetch pictures has them put back.
+        if let (true, true, Some(file), AccountReply::Version { snapshot, .. }) =
+            (whole_pictures, self.backend.keeps_images(), version_of, &mut handled.reply)
+        {
+            fill_changes(snapshot, &mut self.backend, &file);
+        }
         self.answer(conn, &ServerMsg::Account(Box::new(handled.reply)));
         // Who joined a file with an account and may now do something else: less (or nothing) ends
         // the session for them; more closes their connection to reconnect, so their app joins
@@ -700,7 +712,7 @@ impl<B: Backend> Hub<B> {
                         Kind::Joined { account: Some((u, _)), session, .. } => {
                             users.contains(u) || session.as_ref().is_some_and(|s| sessions.contains(s))
                         }
-                        Kind::Account { user: u, session } => users.contains(u) || sessions.contains(session),
+                        Kind::Account { user: u, session, .. } => users.contains(u) || sessions.contains(session),
                         _ => false,
                     }
             })

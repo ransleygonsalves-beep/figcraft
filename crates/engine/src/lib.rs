@@ -444,6 +444,8 @@ mod live_docs_tests;
 #[cfg(test)]
 mod live_peer_cap_tests;
 #[cfg(test)]
+mod live_pictures_tests;
+#[cfg(test)]
 mod live_share_tests;
 #[cfg(test)]
 mod live_signal_tests;

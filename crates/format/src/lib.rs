@@ -481,7 +481,8 @@ pub fn save_bytes_with_history(
     let mut written = BTreeSet::new();
     let branch_images = branches.iter().flat_map(|b| [&b.base.images, &b.head.images].into_iter().chain(b.versions.iter().map(Version::images)));
     for (hash, img) in std::iter::once(&doc.images).chain(versions.iter().map(Version::images)).chain(branch_images).flatten() {
-        if written.insert(hash) {
+        // A picture still on its way from a team server (a stub) isn't written: it stays there.
+        if !img.is_stub() && written.insert(hash) {
             put(&mut z, &format!("images/{hash}"), stored, img.bytes.as_slice())?;
         }
     }

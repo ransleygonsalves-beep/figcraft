@@ -42,9 +42,20 @@ impl Pictures {
     pub(crate) fn restart(&mut self) {
         self.asked.clear();
     }
+}
 
-    /// The pictures the server didn't have.
-    pub(crate) fn lost(&self) -> usize {
-        self.lost.len()
+/// The pictures `doc`'s layers show whose bytes haven't arrived from the team's server yet.
+pub fn pictures_pending(doc: &figcraft_doc::Document) -> usize {
+    figcraft_doc::used_images(doc).iter().filter(|k| doc.images.get(*k).is_some_and(figcraft_doc::ImageData::is_stub)).count()
+}
+
+/// Refuse `what` (a save or an export) while pictures `doc` shows are still on their way: it
+/// would leave them out without a word.
+pub(crate) fn refuse_while_loading(doc: &figcraft_doc::Document, what: &str) -> crate::Result<()> {
+    match pictures_pending(doc) {
+        0 => Ok(()),
+        n => Err(crate::EngineError::Other(format!(
+            "{what} waits for the pictures: {n} haven't arrived from the team's server yet. Try again in a moment; if they never come, the server is missing them."
+        ))),
     }
 }

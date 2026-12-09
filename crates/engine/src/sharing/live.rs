@@ -65,6 +65,8 @@ mod events;
 mod host;
 mod join;
 mod pictures;
+pub use pictures::pictures_pending;
+pub(crate) use pictures::refuse_while_loading;
 mod sync;
 mod types;
 
