@@ -12,7 +12,7 @@ MIT OR Apache-2.0. No third-party icon sets are used.
 | Path | Author | Source | Licence | Notes |
 |---|---|---|---|---|
 | `assets/app-icon/` (all files: `figcraft.svg`, `figcraft-small.svg`, `figcraft-*.png`, `figcraft.ico`, `hicolor/`) | The project owner (engraving-style drawing, vectorised) | Original work, see [`assets/app-icon/README.md`](assets/app-icon/README.md); derived files rendered by `cargo xtask icon` | MIT OR Apache-2.0, [`assets/app-icon/LICENSE.txt`](assets/app-icon/LICENSE.txt) | FigCraft app icon (chameleon) |
-| `docs/brand/artcraft-logo.svg`, `docs/brand/artcraft-logo.png`, `docs/brand/artcraft-logo-white.svg`, `docs/brand/artcraft-logo-white.png`, `docs/brand/artcraft-mark.svg`, `docs/brand/artcraft-mark.png`, `docs/brand/artcraft-mark-black.svg`, `docs/brand/artcraft-mark-black.png` | ArtCraft Team | ArtCraft brand kit | ArtCraft brand terms (`docs/brand/LICENSE-brand.txt`), not open source | Trademarks; unmodified use within FigCraft only |
+| `docs/brand/artcraft-logo.svg`, `docs/brand/artcraft-logo.png`, `docs/brand/artcraft-logo-white.svg`, `docs/brand/artcraft-logo-white.png`, `docs/brand/artcraft-mark.svg`, `docs/brand/artcraft-mark.png`, `docs/brand/artcraft-mark-black.svg`, `docs/brand/artcraft-mark-black.png` | ArtCraft Team | storytold/craftrules `assets/brand/` | ArtCraft brand terms (`docs/brand/LICENSE-brand.txt`), not open source | Trademarks; unmodified use within FigCraft only |
 | `docs/images/` (all screenshots and exports: `shot-*.png`, `art-*.png`) | FigCraft contributors | Screenshots of FigCraft showing synthetic demo documents made in FigCraft, and PNG exports of those documents by FigCraft's renderer | MIT OR Apache-2.0 | No third-party artwork |
 | `examples/*.figcraft` | FigCraft contributors | Synthetic demo documents built through FigCraft's command API; invented copy, shapes and vectors drawn from scratch, no images or embedded fonts | MIT OR Apache-2.0 | Text uses Inter (OFL, from craft-fonts or the system); no third-party artwork |
 
@@ -24,6 +24,17 @@ folder, and checked against the SHA-256 below before use.
 | Model | Author | Source | Licence | Use |
 |---|---|---|---|---|
 | BiRefNet lite, general use (`BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx`, 214 MiB, SHA-256 `5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333`) | Zheng Peng et al., "Bilateral Reference for High-Resolution Dichotomous Image Segmentation" (CAAI AIR 2024) | The authors' release [v1](https://github.com/ZhengPeng7/BiRefNet/releases/tag/v1) | MIT (Copyright (c) 2024 ZhengPeng; full text in `NOTICE`) | Object ▸ Remove background (`image.removeBackground`), run unmodified with tract |
+
+## Windows shader compiler (build input, not in this repository)
+
+Windows packages ship Microsoft's DirectX Shader Compiler beside the app
+(`packaging/windows/package.ps1`). It is not stored in this repository: packaging downloads the
+pinned release and verifies its SHA-256. Each package carries the release's licence texts as
+`LICENSE-DXC-LLVM.txt`, `LICENSE-DXC-MIT.txt` and `LICENSE-DXC-MS.txt`.
+
+| Files | Author | Source | Licence | Notes |
+|---|---|---|---|---|
+| `dxcompiler.dll`, `dxil.dll` (x64, x86, arm64) | Microsoft | [DirectXShaderCompiler v1.8.2502](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2502) | LLVM Release License (University of Illinois/NCSA), MIT, and Microsoft's DirectX Shader Compiler terms | Direct3D 12 shader compilation; loaded from beside `figcraft.exe`, never from `PATH` |
 
 ## Fonts (build input, not in this repository)
 

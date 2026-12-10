@@ -457,6 +457,18 @@ fn prefs_general(app: &mut FigApp, ui: &mut egui::Ui, t: &Tokens) {
     if prefs_switch(ui, t, tr("Reduce motion"), Some(note), prefs.reduce_motion) {
         app.run("pref.reduceMotion", json!({}));
     }
+    // The GPU rasterizer is desktop-only; the browser keeps the CPU renderer.
+    if !cfg!(target_arch = "wasm32")
+        && prefs_switch(
+            ui,
+            t,
+            tr("Draw the canvas on the GPU"),
+            Some(tr("Faster canvas draws on supported pages. Pages the GPU can't draw exactly, and machines without one, stay on the CPU renderer.")),
+            prefs.gpu_canvas,
+        )
+    {
+        app.run("pref.gpuCanvas", json!({}));
+    }
 
     prefs_heading(ui, t, tr("Files and sharing"));
     // The browser has no files to save to.

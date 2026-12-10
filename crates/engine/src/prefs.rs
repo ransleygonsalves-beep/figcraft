@@ -93,6 +93,10 @@ pub struct Prefs {
     /// After an hour with the app open, the interface turns blue and asks whether you've had some
     /// water (an easter egg; off at the bottom of Help, About FigCraft).
     pub water_reminder: bool,
+    /// Draw the canvas with the GPU rasterizer (`figcraft-gpu`) on desktop where it can, leaving
+    /// the frames it can't draw exactly to the CPU renderer. Off by default: the CPU renderer is
+    /// the reference, and a device without a usable adapter or textures large enough stays on it.
+    pub gpu_canvas: bool,
     /// How large the whole interface is drawn, relative to the system's display scale: 1.0 is the
     /// system's own size, 1.25 a quarter larger (kept between [`UI_SCALE_MIN`] and
     /// [`UI_SCALE_MAX`]). The canvas zoom is separate.
@@ -195,6 +199,7 @@ impl Default for Prefs {
             user_name: cmd::comment::DEFAULT_AUTHOR.into(),
             reduce_motion: false,
             water_reminder: true,
+            gpu_canvas: false,
             ui_scale: 1.0,
             auto_save: false,
             invite_links: None,

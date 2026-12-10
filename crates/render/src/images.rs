@@ -522,19 +522,26 @@ pub fn frame_at(hash: &str, data: Option<&ImageData>, filters: &ImageFilters, pr
 pub fn animation_clock(doc: &Document, root: NodeId, t: f64) -> Option<(u64, f64)> {
     let mut clock: Option<(u64, f64)> = None;
     for n in doc.subtree(root).into_iter().filter_map(|id| doc.node(id)).filter(|n| n.visible) {
-        for p in n.fills.iter().chain(&n.strokes).filter(|p| p.visible) {
-            if let PaintKind::Image(img) = &p.kind
-                && let Some((i, next)) = crate::video::clock(&img.image, doc.images.get(&img.image), t)
-            {
-                let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));
-                clock = Some((key.wrapping_mul(31).wrapping_add(i as u64 + 1), soonest.min(next)));
-            } else if let PaintKind::Image(img) = &p.kind
-                && let Some(a) = animation(&img.image, doc.images.get(&img.image), &img.filters, doc.color_profile)
-            {
-                let (i, next) = a.at(t);
-                let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));
-                clock = Some((key.wrapping_mul(31).wrapping_add(i as u64 + 1), soonest.min(next)));
-            }
+        if let Some((k, next)) = own_animation_clock(doc, n, t) {
+            let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));
+            clock = Some((key.wrapping_mul(31).wrapping_add(k), soonest.min(next)));
+        }
+    }
+    clock
+}
+
+/// [`animation_clock`] for `n`'s own fills and strokes alone (not its children's): which frames
+/// its videos and animated GIFs show `t` seconds in, and the seconds until one of them changes.
+pub fn own_animation_clock(doc: &Document, n: &figcraft_doc::Node, t: f64) -> Option<(u64, f64)> {
+    let mut clock: Option<(u64, f64)> = None;
+    for p in n.fills.iter().chain(&n.strokes).filter(|p| p.visible) {
+        let PaintKind::Image(img) = &p.kind else { continue };
+        let at = crate::video::clock(&img.image, doc.images.get(&img.image), t).or_else(|| {
+            animation(&img.image, doc.images.get(&img.image), &img.filters, doc.color_profile).map(|a| a.at(t))
+        });
+        if let Some((i, next)) = at {
+            let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));
+            clock = Some((key.wrapping_mul(31).wrapping_add(i as u64 + 1), soonest.min(next)));
         }
     }
     clock
