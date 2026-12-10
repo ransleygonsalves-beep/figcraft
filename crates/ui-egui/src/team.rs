@@ -142,10 +142,13 @@ pub fn publish(app: &mut FigApp) {
     app.ui.team.creating.retain(|c| c.draft != draft);
     app.ui.team.creating.push(Creating { draft, name, doc, file: None });
     let ctx = app.ui_context.clone().unwrap_or_default();
+    // Into the team you work in (Home's switcher); a viewer makes no files there.
+    let edits = app.ui.account.org.as_ref().is_none_or(crate::accounts::Org::edits);
+    let team = crate::accounts::current_team(app).filter(|_| edits).map(|(id, _)| id);
     app.run_background_or(
         &ctx,
         PUBLISH,
-        json!({"server": server}),
+        json!({"server": server, "team": team}),
         Box::new(move |app, _, v| published(app, draft, &v)),
         Box::new(move |app, _, why| refused(app, draft, &why)),
     );
@@ -156,6 +159,13 @@ fn published(app: &mut FigApp, draft: u64, v: &Value) {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     if let Some(c) = app.ui.team.creating.iter_mut().find(|c| c.draft == draft) {
         c.file = Some((text("server"), text("file")));
+    }
+    if let Some(why) = v["teamError"].as_str() {
+        let name = app.ui.team.creating.iter().find(|c| c.draft == draft).map(|c| c.name.clone()).unwrap_or_default();
+        app.show_error(trf(
+            "{name} is on your team's server, in your Drafts: it couldn't go into your team ({why}).",
+            &[("name", &name), ("why", &why)],
+        ));
     }
 }
 

@@ -934,3 +934,32 @@ fn team_members_edit_their_teams_files_and_a_deleted_team_returns_them() {
     assert_eq!(org_access(&mut store, vic, &logo), None);
     assert_eq!(org_access(&mut store, dee, &logo), Some(Access::Edit), "still the owner's");
 }
+
+/// The app makes a file straight into the team you work in (`account.publish {team}`). A team
+/// that refuses it leaves the file, kept, in your drafts, and the answer says so.
+#[test]
+fn the_app_makes_a_file_in_your_team_or_says_why_it_stayed_in_drafts() {
+    use serde_json::json;
+    let dir = TempDir::new("publish-team");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let url = format!("ws://{}/", server.addr());
+    let made = manage::request(
+        &Endpoint::plain(server.addr().to_string()),
+        &key(dir.path()),
+        vec![Admin::CreateInvite { admin: true }],
+        &NetLimits::default(),
+        Duration::from_secs(5),
+    );
+    let AdminReply::Invite { code, .. } = made.unwrap().remove(0) else { panic!() };
+    let mut ada = crate::test_util::session("Ada");
+    ada.execute("account.join", &json!({"server": url, "code": code, "email": "ada@example.com", "name": "Ada", "password": "a long password"}))
+        .unwrap();
+    let team = ada.execute("account.createTeam", &json!({"server": url, "name": "Brand"})).unwrap()["team"]["id"].as_str().unwrap().to_string();
+    let into = ada.execute("account.publish", &json!({"server": url, "name": "Logo", "team": team})).unwrap();
+    assert_eq!(into["team"], json!(team));
+    let listed = ada.execute("account.teamFiles", &json!({"server": url, "team": team})).unwrap();
+    assert!(listed.to_string().contains(into["file"].as_str().unwrap()), "in the team: {listed}");
+    let kept = ada.execute("account.publish", &json!({"server": url, "name": "Draft", "team": "no-such-team"})).unwrap();
+    assert!(kept["teamError"].is_string() && kept["file"].is_string(), "{kept}");
+    server.stop();
+}

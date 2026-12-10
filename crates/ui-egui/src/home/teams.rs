@@ -1,4 +1,5 @@
-//! Teams on your team's server: the Teams list in the Home sidebar (with New team for admins), a
+//! Teams on your team's server: the team switcher at the top of the Home sidebar (the team you
+//! work in, where the files you make go), the Teams list in the Home sidebar (with New team for admins), a
 //! team's page with its files, and its Members window (from the ⋯ beside its name). Only admins
 //! make, rename and delete teams and choose who is in them; a team's members edit its files. Seats
 //! are changed in one place, Settings ▸ Admin ▸ People: the Members window only shows them. Everything is asked of the server in
@@ -29,6 +30,92 @@ fn listed(org: &crate::accounts::Org, admin: bool) -> Vec<(String, String)> {
         .filter(|t| admin || t["member"] == true)
         .filter_map(|t| Some((t["id"].as_str()?.to_string(), t["name"].as_str()?.to_string())))
         .collect()
+}
+
+/// How tall the team switcher is.
+pub const SWITCHER_H: f32 = 44.0;
+
+/// The team switcher in `r`, at the top of the sidebar: the team you work in (its initial, name and
+/// how many are in it) or none, your Drafts; chosen, a menu of your teams (every team for an admin)
+/// switches, and its page shows. Nothing (`false`) when not signed in to a server with teams.
+pub fn switcher(app: &mut FigApp, ui: &mut Ui, t: &Tokens, r: Rect) -> bool {
+    let ctx = ui.ctx().clone();
+    let Some(org) = crate::accounts::org(app, &ctx).filter(|o| o.supported) else { return false };
+    let admin = crate::accounts::admin(app);
+    let teams = listed(&org, admin);
+    let current = crate::accounts::current_team(app);
+    let members = |id: &str| org.teams.iter().find(|t| t["id"] == id).and_then(|t| t["members"].as_u64()).unwrap_or(0);
+    let (title, caption) = match &current {
+        Some((id, name)) => (name.clone(), trf("Your team · {n} people", &[("n", &members(id).to_string())])),
+        None if teams.is_empty() => (tr("No team yet").to_string(), tr("Your files are in Drafts").to_string()),
+        None => (tr("Drafts").to_string(), tr("Choose a team to work in").to_string()),
+    };
+    let resp = ui.interact(r, ui.scope_id().with("home_team_switcher"), Sense::click());
+    a11y::combo(&resp, tr("Team"), &title, a11y::menu_open(&resp));
+    let fill = if resp.hovered() { t.hover } else { t.field };
+    ui.painter().rect_filled(r, CornerRadius::same(6), fill);
+    super::focus_ring(ui, t, r, &resp, 6);
+    let mark = Rect::from_min_size(pos2(r.min.x + 8.0, r.center().y - 12.0), vec2(24.0, 24.0));
+    if current.is_some() {
+        ui.painter().rect_filled(mark, CornerRadius::same(5), t.accent);
+        let initial: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        ui.painter().text(mark.center(), Align2::CENTER_CENTER, initial, semibold(12.0), t.accent_on);
+    } else {
+        icons::paint(ui.painter(), mark.shrink(4.0), Icon::Page, t.icon_secondary);
+    }
+    let room = r.width() - 64.0;
+    let x = mark.max.x + 8.0;
+    let name = widgets::elide_font(ui, &title, room, semibold(12.0));
+    ui.painter().text(pos2(x, r.center().y - 7.0), Align2::LEFT_CENTER, name, semibold(12.0), t.text);
+    let caption_text = widgets::elide_font(ui, &caption, room, regular(11.0));
+    ui.painter().text(pos2(x, r.center().y + 8.0), Align2::LEFT_CENTER, caption_text, regular(11.0), t.text_secondary);
+    let chevron = Rect::from_center_size(pos2(r.max.x - 16.0, r.center().y), vec2(12.0, 12.0));
+    icons::paint(ui.painter(), chevron, Icon::Chevron, t.icon_secondary);
+    let mut chosen: Option<Option<String>> = None;
+    let mut new_team = false;
+    crate::right::menu_popup(&resp).width(r.width().max(220.0)).show(|ui| {
+        if teams.is_empty() {
+            widgets::label(ui, tr("You aren't in a team yet: ask an admin to add you."), t.text_secondary);
+        }
+        for (id, name) in &teams {
+            let on = current.as_ref().is_some_and(|(c, _)| c == id);
+            if crate::right::menu_check(ui, on, name, &trf("{n} people", &[("n", &members(id).to_string())])) {
+                chosen = Some(Some(id.clone()));
+                ui.close();
+            }
+        }
+        if !teams.is_empty() {
+            ui.separator();
+            if crate::right::menu_check(ui, current.is_none(), tr("No team (Drafts)"), "") {
+                chosen = Some(None);
+                ui.close();
+            }
+        }
+        if admin {
+            ui.separator();
+            if crate::right::menu_item_beside_checks(ui, tr("New team"), "") {
+                new_team = true;
+                ui.close();
+            }
+        }
+    });
+    if new_team {
+        app.ui.account.new_team = Some(String::new());
+    }
+    match chosen {
+        Some(Some(id)) => {
+            crate::accounts::use_team(app, Some(&id));
+            open(app, &id);
+        }
+        Some(None) => {
+            crate::accounts::use_team(app, None);
+            let view = &mut app.ui.home_view;
+            view.section = super::Section::Drafts;
+            view.file_query.clear();
+        }
+        None => {}
+    }
+    true
 }
 
 /// The Teams heading and list in the sidebar, in `area`: nothing on a server from before teams, or
