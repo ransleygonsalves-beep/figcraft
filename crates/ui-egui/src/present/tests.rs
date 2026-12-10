@@ -793,7 +793,48 @@ fn a_change_inside_a_frame_touches_only_its_own_area() {
     let mut big = to.clone();
     let card_node = big.get_mut(card).unwrap();
     (card_node.width, card_node.height) = (1440.0, 6000.0);
-    assert_eq!(draw::changed_area(&to, &big, frame), None, "most of the frame changed");
+    // Most of the frame is still an area: a transition renders the part of it on screen.
+    let most = draw::changed_area(&to, &big, frame).expect("most of the frame is an area too");
+    assert!(inside(big.world_render_bounds(card).unwrap().intersect(whole), most), "covers the grown card");
+}
+
+/// A Smart Animate whose changes are spread over a tall page (one near its top, one near its
+/// bottom) renders only what is on screen each display frame, not the whole page: on a
+/// 12,000 px page with a 10 s animation that was a second a display frame.
+#[test]
+fn a_transition_spread_over_a_tall_page_renders_only_what_is_on_screen() {
+    let mut s = figcraft_engine::Session::new();
+    let frame = id(&s.execute("node.create", &json!({"type": "frame", "width": 1440, "height": 7000})).unwrap());
+    let top = id(&s.execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": 100, "width": 300, "height": 60})).unwrap());
+    let bottom =
+        id(&s.execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": 6800, "width": 300, "height": 60})).unwrap());
+    let mut ui = Ui::new(s);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(2, Vec::new);
+    let from = ui.app.session.doc().unwrap().clone();
+    for r in [top, bottom] {
+        ui.run("node.set", json!({"id": r, "props": {"x": 600}}));
+    }
+    ui.frames(2, Vec::new);
+    let start = ui.time;
+    let p = ui.app.ui.present.as_mut().unwrap();
+    p.anim = Some(Anim {
+        from_doc: from,
+        from_frame: frame,
+        from_tex: None,
+        transition: Transition::SmartAnimate,
+        start,
+        dur: 10.0,
+        easing: figcraft_doc::proto::Easing::Linear,
+        follow: None,
+        region: None,
+    });
+    ui.frames(2, Vec::new);
+    let p = ui.app.ui.present.as_ref().unwrap();
+    assert!(p.anim.is_some(), "still playing");
+    let drawn = p.anim_tex.as_ref().expect("the transition drew").size();
+    // The window is 900 points tall at one pixel a point; the page is 7,000.
+    assert!(drawn[1] <= 900, "rendered {drawn:?}: no taller than the window");
 }
 
 /// At 100% without a device, a page taller than the window pans to the window's edges: scrolled to
@@ -872,4 +913,36 @@ fn a_transition_survives_a_new_copy_of_the_same_document() {
     p.sync(&Arc::new(d), 1.15);
     assert!(p.anim.is_none(), "the frame showing changed");
     assert_eq!(p.current, b);
+}
+
+/// A moving picture's next frame redraws its own area into the frame's texture, not the whole
+/// frame: on a tall page a whole render per video frame took seconds and the presenter froze.
+#[test]
+fn an_animated_picture_moving_on_patches_the_frame_texture_instead_of_rendering_it_whole() {
+    use base64::Engine as _;
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+    let mut gif = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut gif);
+        enc.set_repeat(Repeat::Infinite).unwrap();
+        let frame = |c: [u8; 4]| Frame::from_parts(RgbaImage::from_pixel(8, 8, image::Rgba(c)), 0, 0, Delay::from_numer_denom_ms(100, 1));
+        enc.encode_frames([frame([255, 0, 0, 255]), frame([0, 255, 0, 255])]).unwrap();
+    }
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 1440, "height": 9701})).unwrap());
+    let data = base64::engine::general_purpose::STANDARD.encode(&gif);
+    session.execute("image.place", &json!({"data": data, "parent": frame, "x": 100, "y": 100, "width": 300, "height": 200})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(2, Vec::new);
+    let ctx = ui.ctx.clone();
+    let doc = ui.app.session.doc().unwrap().clone();
+    let p = ui.app.ui.present.as_mut().unwrap();
+    let (id, arrived) = (p.current, p.arrived);
+    let view = figcraft_geom::Rect::new(0.0, 0.0, 1440.0, 860.0);
+    let red = p.texture(&ctx, &doc, id, 1.0, arrived + 0.02, Some(view)).expect("a texture");
+    let green = p.texture(&ctx, &doc, id, 1.0, arrived + 0.12, Some(view)).expect("a texture");
+    assert_ne!(green.key, red.key, "the picture moved on");
+    assert_eq!(green.tex.id(), red.tex.id(), "its area was drawn into the same texture, not a new whole render");
 }

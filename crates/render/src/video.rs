@@ -129,6 +129,7 @@ pub fn clock(hash: &str, data: Option<&ImageData>, t: f64) -> Option<(usize, f64
     let i = info(hash, data)?;
     let t = if t.is_finite() && t > 0.0 { t % i.duration } else { 0.0 };
     let k = (t * i.fps).floor().clamp(0.0, f64::from(i.frames.saturating_sub(1)));
-    let next = (k + 1.0) / i.fps - t;
+    // The last frame shows until the video starts over, which can be after its frame's own time.
+    let next = if k + 1.0 >= f64::from(i.frames) { i.duration - t } else { (k + 1.0) / i.fps - t };
     Some((k as usize, next.max(0.001)))
 }
