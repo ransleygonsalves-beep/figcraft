@@ -31,6 +31,9 @@ mod interop_tests;
 #[cfg(test)]
 mod layer_cap_tests;
 mod map;
+mod mend;
+#[cfg(test)]
+mod mend_tests;
 #[cfg(test)]
 mod missing_image_tests;
 #[cfg(test)]
@@ -110,9 +113,14 @@ fn import_with_image_limit(bytes: &[u8], name: &str, image_limit: u64) -> Result
     // of them takes gigabytes, and holding them all at once runs out of memory.
     let (schema, message) = decode_canvas(&std::mem::take(&mut archive.canvas)).map_err(fig_err)?;
     let root = schema.find("Message").ok_or_else(|| corrupt("the schema has no Message definition"))?;
-    let msg = schema.decode_message_within(root, &message, craft_fig::value_budget(packed)).map_err(|e| corrupt(e.to_string()))?;
+    let mut msg = schema.decode_message_within(root, &message, craft_fig::value_budget(packed)).map_err(|e| corrupt(e.to_string()))?;
     let max_nodes = layer_budget(packed);
     drop(message);
+    // Videos: their MP4s are in the archive's `videos/` (read below with the images).
+    let videos = craft_zip::Archive::open(bytes, craft_zip::Limits { max_entries: craft_fig::MAX_ENTRIES, max_total_bytes: u64::MAX }).ok();
+    let has_video = |hash: &str| videos.as_ref().is_some_and(|z| z.contains(&mend::video_member(hash)));
+    mend::videos_as_image_paints(&mut msg, &has_video);
+    let mended = mend::broken_handles(&mut msg);
     let file_name = archive.file_name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(name);
     let (mut json, mut warnings, networks) = map::to_rest_for(&msg, file_name, max_nodes, board);
     // The message goes before the layers are built, so the images it carries are copied out first.
@@ -122,8 +130,20 @@ fn import_with_image_limit(bytes: &[u8], name: &str, image_limit: u64) -> Result
     if !aliases.is_empty() {
         canonical_image_refs(&mut json, &aliases);
     }
-    let images = |r: &str| archive.image(r).or_else(|| embedded.get(r).map(|b| b.to_vec()));
+    let video_bytes_left = std::cell::Cell::new(image_limit);
+    let video = |r: &str| {
+        let mut z = videos.clone()?;
+        let member = mend::video_member(r);
+        let size = z.declared_size(&member).filter(|s| *s <= MAX_IMAGE && *s <= video_bytes_left.get())?;
+        let read = z.read(&member, size).ok().flatten()?;
+        video_bytes_left.set(video_bytes_left.get().saturating_sub(read.len() as u64));
+        Some(read)
+    };
+    let images = |r: &str| archive.image(r).or_else(|| embedded.get(r).map(|b| b.to_vec())).or_else(|| video(r));
     let (mut doc, more) = crate::rest::import_with_networks(&json, &images, networks, max_nodes)?;
+    if mended > 0 {
+        warnings.push("vector curve handles that weren't numbers were straightened onto their points".into());
+    }
     let skipped = archive.images_skipped();
     if skipped > 0 {
         warnings.push(format!("{skipped} ZIP image(s) skipped by the total ZIP image byte budget ({image_limit} bytes)"));
