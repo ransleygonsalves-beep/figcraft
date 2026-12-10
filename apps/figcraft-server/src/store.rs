@@ -63,6 +63,7 @@ mod links;
 mod members;
 mod pictures;
 pub(crate) mod team;
+mod uploads;
 mod versions;
 
 pub use library::library_name;

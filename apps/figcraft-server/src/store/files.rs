@@ -8,7 +8,18 @@ use super::{
 impl Store {
     /// Keep a document (its snapshot) as a new file with an edit link and a view link.
     pub fn publish(&mut self, name: &str, snapshot: &[Change]) -> Result<(FileInfo, NewLink, NewLink), String> {
-        self.keep(name, snapshot, None, &|_| Ok(())).map(|(info, edit, view, _)| (info, edit, view))
+        self.keep(name, snapshot, &[], None, &|_| Ok(())).map(|(info, edit, view, _)| (info, edit, view))
+    }
+
+    /// [`publish`](Self::publish) for a snapshot whose pictures, named by stubs, were sent ahead
+    /// as account `user`'s waiting pictures (`uploads.rs`): they move into the new file.
+    pub fn publish_with_waiting(&mut self, user: u64, name: &str, snapshot: &[Change]) -> Result<(FileInfo, NewLink, NewLink), String> {
+        let waiting = self.waiting_pictures(user, &figcraft_collab::images::stub_keys(snapshot))?;
+        let kept = self.keep(name, snapshot, &waiting, None, &|_| Ok(())).map(|(info, edit, view, _)| (info, edit, view))?;
+        for (_, path, _) in &waiting {
+            let _ = fs::remove_file(path);
+        }
+        Ok(kept)
     }
 
     /// For each block the address `ip` counts in ([`ip_blocks`]), how many times one address's
@@ -71,7 +82,7 @@ impl Store {
             }
             Ok(())
         };
-        let (info, edit, view, owner) = self.keep(name, snapshot, Some(ip), &fits)?;
+        let (info, edit, view, owner) = self.keep(name, snapshot, &[], Some(ip), &fits)?;
         Ok((info, edit, view, owner.unwrap_or_default()))
     }
 
@@ -81,6 +92,7 @@ impl Store {
         &mut self,
         name: &str,
         snapshot: &[Change],
+        waiting: &[(String, std::path::PathBuf, u64)],
         ip: Option<IpAddr>,
         fits: &dyn Fn(u64) -> Result<(), String>,
     ) -> Result<(FileInfo, NewLink, NewLink, Option<String>), String> {
@@ -112,7 +124,8 @@ impl Store {
             Ok(())
         })
         .map_err(|e| format!("the file couldn't be read: {e}"))?;
-        let images: u64 = pictures.iter().map(|(_, b)| b.len() as u64).sum();
+        let waiting: Vec<_> = waiting.iter().filter(|(key, ..)| !pictures.iter().any(|(k, _)| k == key)).collect();
+        let images: u64 = pictures.iter().map(|(_, b)| b.len() as u64).chain(waiting.iter().map(|(.., n)| *n)).sum();
         let bytes = disk::encode_snapshot(1, &state)?;
         let total = bytes.len() as u64 + images;
         if total > self.cfg.max_file_bytes {
@@ -155,10 +168,16 @@ impl Store {
             .and_then(|()| disk::write_atomic(&dir.join(LOG), &disk::log_header(1)).map_err(|e| e.to_string()))
             .and_then(|()| {
                 let images = dir.join(super::pictures::IMAGES);
-                if !pictures.is_empty() {
+                if !pictures.is_empty() || !waiting.is_empty() {
                     fs::create_dir_all(&images).map_err(|e| e.to_string())?;
                 }
-                pictures.iter().try_for_each(|(key, b)| disk::write_atomic(&images.join(key), b).map_err(|e| e.to_string()))
+                pictures.iter().try_for_each(|(key, b)| disk::write_atomic(&images.join(key), b).map_err(|e| e.to_string()))?;
+                // Pictures sent ahead: linked in (copied where links don't work); the waiting copy
+                // goes once the file is kept, so a failed save can be tried again without resending.
+                waiting.iter().try_for_each(|(key, from, _)| {
+                    let to = images.join(key);
+                    fs::hard_link(from, &to).or_else(|_| fs::copy(from, &to).map(|_| ())).map_err(|e| e.to_string())
+                })
             })
             .and_then(|()| write_json(&dir.join(LINKS), &[edit.clone(), view.clone()]))
             // Last: a folder without its description is an upload cut short.
@@ -285,6 +304,7 @@ impl Store {
                 Err(e) => log::warn!("event=expire_failed file={id} reason={e:?}"),
             }
         }
+        self.sweep_uploads();
         due
     }
 
