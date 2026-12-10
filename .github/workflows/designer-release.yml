@@ -109,9 +109,9 @@ jobs:
 
   macos:
     needs: version
-    # macos-14: GitHub's macos-15 runners were often unavailable (jobs cancelled before a runner
-    # took them, December 2026). The app targets macOS 11 and later either way.
-    runs-on: macos-14
+    # macos-26: macos-14 is retired and macos-15 runners were often unavailable (jobs cancelled
+    # before a runner took them, December 2026). The app targets macOS 11 and later either way.
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
