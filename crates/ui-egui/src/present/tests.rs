@@ -793,7 +793,48 @@ fn a_change_inside_a_frame_touches_only_its_own_area() {
     let mut big = to.clone();
     let card_node = big.get_mut(card).unwrap();
     (card_node.width, card_node.height) = (1440.0, 6000.0);
-    assert_eq!(draw::changed_area(&to, &big, frame), None, "most of the frame changed");
+    // Most of the frame is still an area: a transition renders the part of it on screen.
+    let most = draw::changed_area(&to, &big, frame).expect("most of the frame is an area too");
+    assert!(inside(big.world_render_bounds(card).unwrap().intersect(whole), most), "covers the grown card");
+}
+
+/// A Smart Animate whose changes are spread over a tall page (one near its top, one near its
+/// bottom) renders only what is on screen each display frame, not the whole page: on a
+/// 12,000 px page with a 10 s animation that was a second a display frame.
+#[test]
+fn a_transition_spread_over_a_tall_page_renders_only_what_is_on_screen() {
+    let mut s = figcraft_engine::Session::new();
+    let frame = id(&s.execute("node.create", &json!({"type": "frame", "width": 1440, "height": 7000})).unwrap());
+    let top = id(&s.execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": 100, "width": 300, "height": 60})).unwrap());
+    let bottom =
+        id(&s.execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": 6800, "width": 300, "height": 60})).unwrap());
+    let mut ui = Ui::new(s);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(2, Vec::new);
+    let from = ui.app.session.doc().unwrap().clone();
+    for r in [top, bottom] {
+        ui.run("node.set", json!({"id": r, "props": {"x": 600}}));
+    }
+    ui.frames(2, Vec::new);
+    let start = ui.time;
+    let p = ui.app.ui.present.as_mut().unwrap();
+    p.anim = Some(Anim {
+        from_doc: from,
+        from_frame: frame,
+        from_tex: None,
+        transition: Transition::SmartAnimate,
+        start,
+        dur: 10.0,
+        easing: figcraft_doc::proto::Easing::Linear,
+        follow: None,
+        region: None,
+    });
+    ui.frames(2, Vec::new);
+    let p = ui.app.ui.present.as_ref().unwrap();
+    assert!(p.anim.is_some(), "still playing");
+    let drawn = p.anim_tex.as_ref().expect("the transition drew").size();
+    // The window is 900 points tall at one pixel a point; the page is 7,000.
+    assert!(drawn[1] <= 900, "rendered {drawn:?}: no taller than the window");
 }
 
 /// At 100% without a device, a page taller than the window pans to the window's edges: scrolled to
