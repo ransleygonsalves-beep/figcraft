@@ -19,7 +19,25 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
         figcraft_geom::Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
     };
     let (view, screen) = (page_rect(l.clip), page_rect(l.screen));
-    let to_tex = p.texture(ctx, &l.disp, p.current, px, now, Some(view));
+    // On the GPU canvas the frame in view is drawn there (overlays still come from the CPU
+    // textures, over it); a transition draws from the CPU textures.
+    #[cfg(not(target_arch = "wasm32"))]
+    let on_gpu = super::gpu::draw(p, painter, ctx, l, now);
+    #[cfg(target_arch = "wasm32")]
+    let on_gpu = false;
+    // A transition starting from a frame the GPU drew has no CPU picture of it yet: one, once.
+    if p.gpu.is_some()
+        && let Some(a) = &p.anim
+        && a.from_tex.is_none()
+        && !matches!(a.transition, Transition::SmartAnimate)
+    {
+        let (from_doc, from_frame) = (a.from_doc.clone(), a.from_frame);
+        let tex = p.texture(ctx, &from_doc, from_frame, px, now, None);
+        if let Some(a) = p.anim.as_mut() {
+            a.from_tex = tex;
+        }
+    }
+    let to_tex = if on_gpu { None } else { p.texture(ctx, &l.disp, p.current, px, now, Some(view)) };
     // A Smart Animate inside the presented frame (Change to): which part of it changes, once.
     if let Some(a) = p.anim.as_mut()
         && a.region.is_none()
@@ -28,7 +46,7 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
         a.region = Some(if a.from_frame == p.current { changed_area(&a.from_doc, &l.disp, p.current) } else { None });
     }
     // Transition progress.
-    let mut drawn = false;
+    let mut drawn = on_gpu;
     if let Some(a) = &p.anim {
         let raw = ((now - a.start) / a.dur.max(1e-3)).clamp(0.0, 1.0);
         if raw >= 1.0 {

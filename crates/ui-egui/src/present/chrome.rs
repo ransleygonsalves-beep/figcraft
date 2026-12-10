@@ -51,6 +51,11 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         pres.sync(&ds.doc, now);
     }
     poll_pads(app, &mut pres, &ctx);
+    // Preferences ▸ Draw the canvas on the GPU: the full-window presenter draws there too.
+    #[cfg(not(target_arch = "wasm32"))]
+    if pres.gpu.is_some() != app.session.prefs.gpu_canvas {
+        pres.gpu = super::gpu::Out::new(app.session.prefs.gpu_canvas, app.canvas.render_state.as_ref());
+    }
     let mut action = None;
     // Typing a reply to a comment keeps the keys from the prototype, and so does the link notice
     // while it shows; Shift+C shows the comments.

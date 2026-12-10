@@ -634,7 +634,6 @@ pub fn supported(doc: &Document, page: NodeId) -> Result<(), Unsupported> {
     b.children(page, Affine::IDENTITY, 0)
 }
 
-/// Draw page `page` of `doc` as seen through `view` into a vello scene (no effect layers).
 thread_local! {
     /// The seconds into the page's videos and animated GIFs the scenes built on this thread show
     /// (see [`at_time`]): 0, their first frames, unless a caller plays them.
@@ -656,6 +655,7 @@ pub(crate) fn clock() -> f64 {
     CLOCK.with(std::cell::Cell::get)
 }
 
+/// Draw page `page` of `doc` as seen through `view` into a vello scene (no effect layers).
 pub fn build(doc: &Document, page: NodeId, view: &View) -> Result<Scene, Unsupported> {
     build_with(doc, page, view, &mut NoLayers)
 }

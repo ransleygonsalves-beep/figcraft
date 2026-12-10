@@ -536,9 +536,8 @@ pub fn own_animation_clock(doc: &Document, n: &figcraft_doc::Node, t: f64) -> Op
     let mut clock: Option<(u64, f64)> = None;
     for p in n.fills.iter().chain(&n.strokes).filter(|p| p.visible) {
         let PaintKind::Image(img) = &p.kind else { continue };
-        let at = crate::video::clock(&img.image, doc.images.get(&img.image), t).or_else(|| {
-            animation(&img.image, doc.images.get(&img.image), &img.filters, doc.color_profile).map(|a| a.at(t))
-        });
+        let at = crate::video::clock(&img.image, doc.images.get(&img.image), t)
+            .or_else(|| animation(&img.image, doc.images.get(&img.image), &img.filters, doc.color_profile).map(|a| a.at(t)));
         if let Some((i, next)) = at {
             let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));
             clock = Some((key.wrapping_mul(31).wrapping_add(i as u64 + 1), soonest.min(next)));

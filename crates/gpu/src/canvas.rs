@@ -1285,13 +1285,23 @@ fn refusal(reason: &'static str) -> Option<Frame> {
 /// for by [`crate::render_worker`]'s counterpart in the UI) fills the canvas's top-left corner in
 /// [`Frame::uv`] instead — so a preview needs no reallocation and no new texture registration.
 pub fn present(doc: &Document, page: NodeId, view: &View, canvas: (u32, u32)) -> Option<Frame> {
-    let t0 = std::time::Instant::now();
-    let log = std::env::var("FIGCRAFT_PRESENT_LOG").is_ok();
-    let Some(backend) = backend() else { return refusal("not installed") };
     // An animated image's frame changes under a document that did not: the CPU plays it.
     if figcraft_render::images::animation_clock(doc, page, 0.0).is_some() {
         return refusal("an animated image");
     }
+    draw_frame(doc, page, view, canvas)
+}
+
+/// [`present`] `time` seconds into the page's videos and animated GIFs, drawn as they are then (the
+/// presenter plays them): a layer whose frame moved on draws again, the rest is kept.
+pub fn present_at(doc: &Document, page: NodeId, view: &View, canvas: (u32, u32), time: f64) -> Option<Frame> {
+    crate::scene::at_time(time, || draw_frame(doc, page, view, canvas))
+}
+
+fn draw_frame(doc: &Document, page: NodeId, view: &View, canvas: (u32, u32)) -> Option<Frame> {
+    let t0 = std::time::Instant::now();
+    let log = std::env::var("FIGCRAFT_PRESENT_LOG").is_ok();
+    let Some(backend) = backend() else { return refusal("not installed") };
     let background = crate::scene::background(doc, page);
     let Ok(mut slot) = backend.canvas.lock() else { return refusal("canvas is busy") };
     let locked = t0.elapsed().as_secs_f64() * 1000.0;
