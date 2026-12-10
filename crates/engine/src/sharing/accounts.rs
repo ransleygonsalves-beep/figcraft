@@ -7,10 +7,11 @@
 //! The server does the checking ([`figcraft_collab::message::AccountReq`]); these commands send
 //! its requests through the app's link ([`NetRequest::Account`]) and keep what it says.
 
-use figcraft_collab::Replica;
 use figcraft_collab::message::{
-    ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, Member, OrgUser, RecentFile, Seat, TeamInfo, VersionInfo,
+    ACCOUNT_TOKEN, Access, AccountAuth, AccountFile, AccountReply, AccountReq, AccountUser, ImageBytes, Member, OrgUser, RecentFile, Seat, TeamInfo,
+    VersionInfo,
 };
+use figcraft_collab::{Change, Replica};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -283,12 +284,54 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(brief(session, "connecting", document, false))
 }
 
+/// How many picture bytes go in one message when a file is put on the server.
+const PICTURES_PER_PART: usize = 16 << 20;
+
+/// Put `snapshot` on the server as file `name`: its pictures first, in parts of about
+/// [`PICTURES_PER_PART`], then the snapshot with stubs, so no one message carries a big file
+/// whole. A server that doesn't answer the first part (one from before parts can't read it) gets
+/// the snapshot whole, as before.
+fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, snapshot: Vec<Change>) -> Result<(String, Vec<AccountReply>)> {
+    let mut stubbed = snapshot.clone();
+    let mut parts: Vec<Vec<ImageBytes>> = Vec::new();
+    let mut size = PICTURES_PER_PART;
+    figcraft_collab::images::take_out(&mut stubbed, &mut |key, img| {
+        if size + img.bytes.len() > PICTURES_PER_PART {
+            parts.push(Vec::new());
+            size = 0;
+        }
+        size += img.bytes.len();
+        parts.last_mut().into_iter().for_each(|part| part.push(ImageBytes { key: key.to_string(), bytes: (*img.bytes).clone() }));
+        Ok(())
+    })
+    .map_err(|e| bad(cmd, e.to_string()))?;
+    let mut parts = parts.into_iter();
+    let Some(first) = parts.next() else {
+        return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]);
+    };
+    let server = server_of(s, cmd, p)?;
+    let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(cmd, SIGN_IN_FIRST))?;
+    match ask(s, &server, AccountAuth::Session { token }, vec![AccountReq::PutPictures { pictures: first }]) {
+        Ok((_, _, replies)) => {
+            if let Some(AccountReply::Failed { reason }) = replies.into_iter().find(|r| matches!(r, AccountReply::Failed { .. })) {
+                return Err(EngineError::Other(reason));
+            }
+        }
+        Err(_) => return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]),
+    }
+    drop(snapshot);
+    for part in parts {
+        as_me(s, cmd, p, vec![AccountReq::PutPictures { pictures: part }])?;
+    }
+    as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: stubbed }])
+}
+
 fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "account.publish";
     let (doc, draft) = s.ds().map(|ds| (ds.doc.clone(), ds.uid))?;
     let name = string(p, "name").unwrap_or_else(|| doc.name.clone());
     let snapshot = Replica::new((*doc).clone()).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
-    let (server, replies) = as_me(s, CMD, p, vec![AccountReq::Publish { name, snapshot }])?;
+    let (server, replies) = publish_in_parts(s, CMD, p, name, snapshot)?;
     let Some(AccountReply::Published { file }) = replies.first().cloned() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };

@@ -132,3 +132,5 @@ mod store_tests;
 mod team_tests;
 #[cfg(test)]
 mod test_util;
+#[cfg(test)]
+mod uploads_tests;

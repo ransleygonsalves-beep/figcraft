@@ -241,7 +241,7 @@ impl Store {
         if self.seat_of(user) == Seat::View {
             return Err("a viewer can't put new files on the server: ask an admin for an editor's seat".into());
         }
-        let (info, ..) = self.publish(name, snapshot)?;
+        let (info, ..) = self.publish_with_waiting(user.id, name, snapshot)?;
         let path = self.dir(&info.id).join(META);
         let entry = self.entry(&info.id)?;
         entry.meta.account_owner = Some(user.id);

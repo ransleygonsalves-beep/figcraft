@@ -79,6 +79,21 @@ pub fn has_stubs(changes: &[Change]) -> bool {
     })
 }
 
+/// The keys of the pictures `changes` hold as stubs (named by content hash, without bytes).
+pub fn stub_keys(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Put { entry: Entry::Image(key), value }
+                if ImageData::claims_content_hash(key) && docprops::image_within(key, value, ImageData::MAX_BYTES).is_ok_and(|img| img.is_stub()) =>
+            {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether a picture under `key` goes apart: a content-hash key.
 pub fn goes_apart(key: &str) -> bool {
     ImageData::claims_content_hash(key)

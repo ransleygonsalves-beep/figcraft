@@ -1171,6 +1171,12 @@ pub enum AccountReq {
     /// A one-time code that makes an account with `seat` (an admin asks). The answer is
     /// [`AccountReply::Invite`].
     CreateSeatInvite { seat: Seat },
+    /// Pictures for a file this account is about to put on the server, sent ahead in parts so no
+    /// one message carries them all: each is checked against its key (its content hash) and
+    /// waits, for a day at most, until a [`AccountReq::Publish`] whose snapshot names it with a
+    /// stub (`figcraft_collab::images`). The answer is [`AccountReply::Done`]. Servers older than
+    /// this can't read it; the app then sends the pictures in the snapshot.
+    PutPictures { pictures: Vec<ImageBytes> },
 }
 
 /// What an account may do on the server as a whole. Every file it may open is capped by it: a

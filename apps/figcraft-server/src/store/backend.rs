@@ -67,7 +67,9 @@ fn agent_may(req: &AccountReq, access: Access) -> bool {
         | AccountReq::Org
         | AccountReq::TeamFiles { .. }
         | AccountReq::SignOut => true,
-        AccountReq::Publish { .. } | AccountReq::SaveVersion { .. } | AccountReq::Restored { .. } => access == Access::Edit,
+        AccountReq::Publish { .. } | AccountReq::PutPictures { .. } | AccountReq::SaveVersion { .. } | AccountReq::Restored { .. } => {
+            access == Access::Edit
+        }
         _ => false,
     }
 }
@@ -98,6 +100,8 @@ fn account_changes(req: &AccountReq) -> bool {
             | AccountReq::OrgUsers
             | AccountReq::TeamMembers { .. }
             | AccountReq::TeamFiles { .. }
+            // Capped by bytes (`uploads.rs`), and a big file sends many parts.
+            | AccountReq::PutPictures { .. }
     )
 }
 
@@ -564,6 +568,13 @@ impl Backend for Store {
                 }
                 Err(e) => failed(e),
             },
+            AccountReq::PutPictures { pictures } => {
+                if self.seat_of(&me) == figcraft_collab::message::Seat::View {
+                    failed("a viewer can't put new files on the server: ask an admin for an editor's seat".into())
+                } else {
+                    self.put_pictures(me.id, &pictures).map_or_else(failed, |()| AccountReply::Done.into())
+                }
+            }
             AccountReq::RenameFile { file, name } => match self.account_manages(&me, &file) {
                 Ok(()) => self.rename(&file, &name).map_or_else(failed, |()| AccountReply::Done.into()),
                 Err(e) => failed(e),
