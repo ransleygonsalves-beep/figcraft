@@ -540,6 +540,26 @@ pub fn animation_clock(doc: &Document, root: NodeId, t: f64) -> Option<(u64, f64
     clock
 }
 
+/// Where `root`'s layers that move over time are (page units, effects included): those with a
+/// video or an animated GIF in a visible fill or stroke, the parts the presenter draws again when
+/// only their frames changed.
+pub fn animated_areas(doc: &Document, root: NodeId) -> Vec<figcraft_geom::Rect> {
+    let moves = |n: &figcraft_doc::Node| {
+        n.fills.iter().chain(&n.strokes).filter(|p| p.visible).any(|p| match &p.kind {
+            PaintKind::Image(img) => {
+                let data = doc.images.get(&img.image);
+                crate::video::is_video(data) || animation(&img.image, data, &img.filters, doc.color_profile).is_some()
+            }
+            _ => false,
+        })
+    };
+    doc.subtree(root)
+        .into_iter()
+        .filter(|id| doc.node(*id).is_some_and(|n| n.visible && moves(n)))
+        .filter_map(|id| crate::export_bounds(doc, id))
+        .collect()
+}
+
 /// Image adjustments (approximations of exposure, contrast, saturation, temperature, tint,
 /// highlights and shadows) on a premultiplied pixmap.
 pub fn apply_filters(p: &mut Pixmap, f: &ImageFilters) {

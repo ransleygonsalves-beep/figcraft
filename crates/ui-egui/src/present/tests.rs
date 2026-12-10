@@ -873,3 +873,35 @@ fn a_transition_survives_a_new_copy_of_the_same_document() {
     assert!(p.anim.is_none(), "the frame showing changed");
     assert_eq!(p.current, b);
 }
+
+/// A moving picture's next frame redraws its own area into the frame's texture, not the whole
+/// frame: on a tall page a whole render per video frame took seconds and the presenter froze.
+#[test]
+fn an_animated_picture_moving_on_patches_the_frame_texture_instead_of_rendering_it_whole() {
+    use base64::Engine as _;
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+    let mut gif = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut gif);
+        enc.set_repeat(Repeat::Infinite).unwrap();
+        let frame = |c: [u8; 4]| Frame::from_parts(RgbaImage::from_pixel(8, 8, image::Rgba(c)), 0, 0, Delay::from_numer_denom_ms(100, 1));
+        enc.encode_frames([frame([255, 0, 0, 255]), frame([0, 255, 0, 255])]).unwrap();
+    }
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 1440, "height": 9701})).unwrap());
+    let data = base64::engine::general_purpose::STANDARD.encode(&gif);
+    session.execute("image.place", &json!({"data": data, "parent": frame, "x": 100, "y": 100, "width": 300, "height": 200})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(2, Vec::new);
+    let ctx = ui.ctx.clone();
+    let doc = ui.app.session.doc().unwrap().clone();
+    let p = ui.app.ui.present.as_mut().unwrap();
+    let (id, arrived) = (p.current, p.arrived);
+    let view = figcraft_geom::Rect::new(0.0, 0.0, 1440.0, 860.0);
+    let red = p.texture(&ctx, &doc, id, 1.0, arrived + 0.02, Some(view)).expect("a texture");
+    let green = p.texture(&ctx, &doc, id, 1.0, arrived + 0.12, Some(view)).expect("a texture");
+    assert_ne!(green.key, red.key, "the picture moved on");
+    assert_eq!(green.tex.id(), red.tex.id(), "its area was drawn into the same texture, not a new whole render");
+}
