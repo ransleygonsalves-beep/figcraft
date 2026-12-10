@@ -954,3 +954,27 @@ fn a_teams_menu_opens_its_members_and_seats_change_only_in_settings() {
     assert_eq!((view.section, view.settings.tab), (Section::Settings, crate::settings::Tab::Admin));
     assert!(view.team_page.members.is_none(), "the window closed");
 }
+
+/// The team switcher at the top of Home's sidebar names the team you work in. Choosing another in
+/// its menu switches (kept, for the files you make) and shows that team's page; a team you were
+/// taken out of reads as none again.
+#[test]
+fn the_team_switcher_names_your_team_and_switches_to_another() {
+    use crate::accounts::Seat;
+    let mut u = first_run();
+    crate::accounts::test_signed_in(&mut u.app, "wss://team.example/", vec![]);
+    let team = |id: &str, name: &str| json!({"id": id, "name": name, "members": 2, "member": true, "files": []});
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team("t1", "Design"), team("t2", "Brand")]);
+    let s = settle(&mut u);
+    assert!(has_text(&s, "Choose a team to work in"), "no team chosen yet");
+    click(&mut u, text_center(&s, "Choose a team to work in"));
+    let menu = settle(&mut u);
+    // Menu rows line up with their check marks: an unchecked row starts with spaces.
+    click(&mut u, text_center(&menu, "    Brand"));
+    let s = settle(&mut u);
+    assert_eq!(crate::accounts::current_team(&u.app).map(|t| t.1), Some("Brand".to_string()));
+    assert_eq!((u.app.ui.home_view.section, u.app.ui.home_view.team.as_deref()), (Section::TeamPage, Some("t2")), "its page shows");
+    assert!(has_text(&s, "Your team · 2 people"), "the switcher names it");
+    crate::accounts::test_org(&mut u.app, Seat::Edit, vec![team("t1", "Design")]);
+    assert_eq!(crate::accounts::current_team(&u.app), None, "taken out of Brand: no team");
+}

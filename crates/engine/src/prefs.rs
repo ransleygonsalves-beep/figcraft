@@ -175,6 +175,11 @@ pub struct Prefs {
     /// for updates by themselves. A file naming another one doesn't contact its server (#1097).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub team_libraries: Vec<String>,
+    /// The team you work in on each server you sign in to, as server address → team id
+    /// (`account.useTeam`): Home's team switcher shows it and the files you make go into it. Missing: none,
+    /// your Drafts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub current_teams: BTreeMap<String, String>,
 }
 
 /// Recently run actions kept for the Actions palette (newest first).
@@ -221,6 +226,7 @@ impl Default for Prefs {
             board_grid: Default::default(),
             recent_actions: Vec::new(),
             team_libraries: Vec::new(),
+            current_teams: BTreeMap::new(),
         }
     }
 }

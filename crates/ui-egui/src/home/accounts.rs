@@ -366,6 +366,26 @@ pub fn refresh_org(app: &mut FigApp, ctx: &egui::Context) {
 }
 
 /// Whether you are an admin of your team's server (as the app last heard).
+/// The team you work in on your team's server, as (id, name): the one `account.useTeam` kept,
+/// while it is still one of your teams (any team for an admin). A team deleted, or one you were
+/// taken out of, reads as none: your Drafts.
+pub fn current_team(app: &FigApp) -> Option<(String, String)> {
+    let server = server(app);
+    let id = app.session.prefs.current_teams.get(&figcraft_engine::online::plain_server(&server))?;
+    let org = app.ui.account.org.as_ref()?;
+    let admin = signed_in(app, &server).is_some_and(|(_, _, admin)| admin);
+    org.teams
+        .iter()
+        .find(|t| t["id"] == id.as_str() && (admin || t["member"] == true))
+        .and_then(|t| Some((id.clone(), t["name"].as_str()?.to_string())))
+}
+
+/// Work in team `team` (none: your Drafts) on your team's server, from now on.
+pub fn use_team(app: &mut FigApp, team: Option<&str>) {
+    let server = server(app);
+    app.run("account.useTeam", json!({"server": server, "team": team}));
+}
+
 pub fn admin(app: &FigApp) -> bool {
     me(app).is_some_and(|(_, _, admin)| admin)
 }

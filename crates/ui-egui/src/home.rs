@@ -218,6 +218,10 @@ fn sidebar(app: &mut FigApp, ui: &mut Ui, t: &Tokens, left: Rect) {
     crate::theme::paint_app_icon(ui, Rect::from_min_size(pos2(left.min.x + 12.0, y - 4.0), vec2(32.0, 32.0)));
     crate::theme::paint_wordmark(ui.painter(), pos2(left.min.x + 52.0, y + 12.0), 16.0, t);
     y += 52.0;
+    let switch = Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, teams::SWITCHER_H));
+    if teams::switcher(app, ui, t, switch) {
+        y += teams::SWITCHER_H + 10.0;
+    }
     let search = Rect::from_min_size(pos2(left.min.x + 8.0, y), vec2(SIDEBAR - 16.0, widgets::FIELD_H));
     ui.scope_builder(egui::UiBuilder::new().max_rect(search), |ui| {
         let response = widgets::text_input(ui, Id::unique("home_file_search"), &mut app.ui.home_view.file_query, search.width(), tr("Search files"));
