@@ -3,15 +3,17 @@
 //! machine's hardware decoder where it has one.
 //!
 //! COM objects belong to the thread that made them, and the renderer asks for frames from
-//! several, so one thread of its own holds every open video and answers requests in turn.
+//! several, so each open video has a thread of its own that holds it and answers its requests in
+//! turn (videos playing together decode side by side: one thread for all of them made two
+//! full-width videos fall behind their frame rate).
 //!
 //! The fork's one exception to `unsafe_code = "forbid"` on Windows (see CLAUDE.md, This fork):
 //! the calls into Media Foundation are `unsafe` by nature; each says why it holds.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFSourceReader, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
@@ -33,16 +35,11 @@ enum Req {
     Close { id: u64 },
 }
 
-/// The decoding thread's inbox (started on first use).
+/// A new decoding thread's inbox (the thread ends when its video closes).
 fn worker() -> Option<Sender<Req>> {
-    static TX: OnceLock<Option<Mutex<Sender<Req>>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = channel();
-        let started = std::thread::Builder::new().name("figcraft-video".into()).spawn(move || run(&rx));
-        started.ok().map(|_| Mutex::new(tx))
-    })
-    .as_ref()
-    .map(|m| m.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new().name("figcraft-video".into()).spawn(move || run(&rx));
+    started.ok().map(|_| tx)
 }
 
 fn next_id() -> u64 {
@@ -77,6 +74,7 @@ impl SystemVideo {
 
 impl Drop for SystemVideo {
     fn drop(&mut self) {
+        // Its thread ends with this, the last sender to it.
         let _ = self.tx.send(Req::Close { id: self.id });
     }
 }

@@ -773,6 +773,8 @@ mod stroke_reach_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod video_ahead_tests;
+#[cfg(test)]
 mod width_tests;
 
 /// The most pixels [`fill_paths`] draws (2048 × 2048).

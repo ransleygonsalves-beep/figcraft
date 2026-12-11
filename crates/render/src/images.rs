@@ -536,7 +536,13 @@ pub fn own_animation_clock(doc: &Document, n: &figcraft_doc::Node, t: f64) -> Op
     let mut clock: Option<(u64, f64)> = None;
     for p in n.fills.iter().chain(&n.strokes).filter(|p| p.visible) {
         let PaintKind::Image(img) = &p.kind else { continue };
-        let at = crate::video::clock(&img.image, doc.images.get(&img.image), t)
+        let data = doc.images.get(&img.image);
+        // In playback a late video frame keys as the one it draws (and wakes the player soon).
+        let at = crate::video::clock(&img.image, data, t)
+            .map(|(k, next)| match crate::video::shown_index(&img.image, data, &img.filters, doc.color_profile, k) {
+                i if i == k => (k, next),
+                i => (i, next.min(0.008)),
+            })
             .or_else(|| animation(&img.image, doc.images.get(&img.image), &img.filters, doc.color_profile).map(|a| a.at(t)));
         if let Some((i, next)) = at {
             let (key, soonest) = clock.unwrap_or((0, f64::INFINITY));

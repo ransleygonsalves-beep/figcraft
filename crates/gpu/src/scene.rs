@@ -645,7 +645,7 @@ thread_local! {
 /// on draw again (their keys include the frames, [`node_hash`]).
 pub fn at_time<R>(t: f64, f: impl FnOnce() -> R) -> R {
     let before = CLOCK.with(|c| c.replace(t));
-    let out = f();
+    let out = figcraft_render::video::live(f);
     CLOCK.with(|c| c.set(before));
     out
 }
@@ -1751,7 +1751,7 @@ impl Builder<'_> {
         // handed to vello once.
         let key = (Arc::as_ptr(bitmap) as usize, w, h);
         let mut cache = glyph_images().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.len() >= MAX_IMAGES && !cache.contains_key(&key) {
+        if cache.len() >= MAX_GLYPH_IMAGES && !cache.contains_key(&key) {
             cache.clear();
         }
         let image = cache.entry(key).or_insert_with(|| ImageData {
@@ -1925,18 +1925,37 @@ fn paint_layer(b: BlendMode) -> Result<bool, Unsupported> {
 /// An image's identity in the caches below: the pixmap's (or bitmap's) address and its size.
 type ImageKey = (usize, u32, u32);
 
-/// The pixmaps handed to vello, by [`ImageKey`] (with the image the scene draws).
-type ImageCache = Mutex<HashMap<ImageKey, (Arc<Pixmap>, ImageData)>>;
+/// The pixmaps handed to vello, by [`ImageKey`]: the image the scene draws (its `Blob` holds the
+/// pixmap, which keeps the key's address from naming another), and its last use.
+struct ImageCache {
+    map: HashMap<ImageKey, (ImageData, u64)>,
+    bytes: usize,
+    tick: u64,
+}
 
 /// The pixmaps handed to vello, kept so their `Blob` outlives the frame: vello's atlas only keeps
 /// an image's slot while the same blob is asked for, and a new one would upload it again.
-fn images() -> &'static ImageCache {
-    static IMAGES: OnceLock<ImageCache> = OnceLock::new();
-    IMAGES.get_or_init(|| Mutex::new(HashMap::new()))
+fn images() -> &'static Mutex<ImageCache> {
+    static IMAGES: OnceLock<Mutex<ImageCache>> = OnceLock::new();
+    IMAGES.get_or_init(|| Mutex::new(ImageCache { map: HashMap::new(), bytes: 0, tick: 0 }))
 }
 
-/// The most images kept (a page with more re-uploads them next frame: still correct, only slower).
-const MAX_IMAGES: usize = 256;
+/// The bytes of images kept, least recently used out first (a page with more re-uploads them:
+/// still correct, only slower). Counted in bytes, not images: a playing video hands over a new
+/// full-size frame many times a second, and 256 of them took gigabytes.
+const IMAGE_BUDGET: usize = 512 << 20;
+
+/// The most colour glyph bitmaps kept (small: counted, not weighed).
+const MAX_GLYPH_IMAGES: usize = 256;
+
+/// A pixmap's pixels as a vello blob, without copying them.
+struct PixmapBytes(Arc<Pixmap>);
+
+impl AsRef<[u8]> for PixmapBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.data()
+    }
+}
 
 /// Colour glyphs' bitmaps handed to vello, by the layout's own cached bitmap: kept so their `Blob`
 /// outlives the frame (a new one would be uploaded again).
@@ -1950,20 +1969,28 @@ fn glyph_images() -> &'static Mutex<HashMap<ImageKey, ImageData>> {
 fn image_data(pm: &Arc<Pixmap>) -> ImageData {
     let key = (Arc::as_ptr(pm) as usize, pm.width(), pm.height());
     let mut cache = images().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, data)) = cache.get(&key) {
+    cache.tick += 1;
+    let tick = cache.tick;
+    if let Some((data, used)) = cache.map.get_mut(&key) {
+        *used = tick;
         return data.clone();
     }
     let data = ImageData {
-        data: Blob::new(Arc::new(pm.data().to_vec())),
+        data: Blob::new(Arc::new(PixmapBytes(pm.clone()))),
         format: ImageFormat::Rgba8,
         alpha_type: ImageAlphaType::AlphaPremultiplied,
         width: pm.width(),
         height: pm.height(),
     };
-    if cache.len() >= MAX_IMAGES {
-        cache.clear();
+    let bytes = pm.data().len();
+    while cache.bytes + bytes > IMAGE_BUDGET {
+        let Some(oldest) = cache.map.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| *k) else { break };
+        if let Some((d, _)) = cache.map.remove(&oldest) {
+            cache.bytes = cache.bytes.saturating_sub(d.data.data().len());
+        }
     }
-    cache.insert(key, (pm.clone(), data.clone()));
+    cache.bytes += bytes;
+    cache.map.insert(key, (data.clone(), tick));
     data
 }
 
