@@ -88,11 +88,12 @@ pub(crate) fn kept_bytes() -> usize {
 
 /// Whether node `n`'s layer can be kept: nothing in it may read the backdrop (glass, background
 /// blur, masks — see the module docs), it must be on whole device pixels, it must not be drawn
-/// differently every frame (animated GIF frames, outlines), nothing under it may be drawn as an
+/// differently every frame (outlines, or a playing GIF or video in it: other layers drawn at a
+/// moment of playback are the same at every moment), nothing under it may be drawn as an
 /// outline or left out (per-node states a layer's pixels would keep from the frame they were made
 /// in), and no paint in it may read a node outside it.
 pub(crate) fn cacheable(ctx: &Ctx, n: &Node) -> bool {
-    ctx.cache.is_some() && !ctx.outline_mode && ctx.time == 0.0 && whole(ctx.page_at.0) && whole(ctx.page_at.1) && cacheable_subtree(ctx, n, 0)
+    ctx.cache.is_some() && !ctx.outline_mode && whole(ctx.page_at.0) && whole(ctx.page_at.1) && cacheable_subtree(ctx, n, 0)
 }
 
 /// Whether `v` is a whole device pixel (the scale round trip leaves a hair either side).
@@ -110,6 +111,10 @@ fn cacheable_subtree(ctx: &Ctx, n: &Node, depth: usize) -> bool {
         return false;
     }
     if n.is_mask || ctx.outlined.contains(&n.id) || ctx.skip.contains(&n.id) || crate::backdrop::has_effects(n) {
+        return false;
+    }
+    // A GIF or video draws another frame at another moment (the key doesn't hold the time).
+    if ctx.time != 0.0 && crate::images::own_animation_clock(ctx.doc, n, ctx.time).is_some() {
         return false;
     }
     // A pattern fill's pixels are its source node's, which is outside this subtree: an edit there

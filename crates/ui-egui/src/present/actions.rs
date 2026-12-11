@@ -345,6 +345,10 @@ impl Presenter {
     }
 }
 
+/// The presenter's name in the renderer's cache of unchanged layers ([`figcraft_render::render_area_kept_at`]):
+/// its documents share their unchanged nodes, which is what the cache keys on.
+pub(super) const KEPT_LAYERS: u64 = u64::from_be_bytes(*b"presentr");
+
 /// Bring `ft` (frame `id` as its `src` showed it) up to `doc` at revision `key` by rendering again
 /// only the areas that changed, into the same texture: a hover that swaps a button doesn't render
 /// the whole page again, and a video's next frame renders the video's area, not the page (a tall
@@ -367,7 +371,7 @@ fn patch(ft: &mut FrameTex, key: (u64, u64, u64), doc: &Document, id: NodeId, t:
     }
     for area in areas.into_iter().map(|a| a.intersect(ft.bounds)).filter(|a| a.width() > 0.0 && a.height() > 0.0) {
         let Some((pos, snapped)) = snap(area, ft.bounds, ft.scale, ft.tex.size()) else { continue };
-        let Some(pix) = figcraft_render::render_area_at(doc, &[id], snapped, ft.scale, t) else { return false };
+        let Some(pix) = figcraft_render::render_area_kept_at(doc, &[id], snapped, ft.scale, t, KEPT_LAYERS) else { return false };
         let img = crate::render_worker::screen_image(&pix, doc.color_profile);
         let w = ((snapped.x1 - snapped.x0) * ft.scale).round() as usize;
         let h = ((snapped.y1 - snapped.y0) * ft.scale).round() as usize;

@@ -7,7 +7,8 @@
 use figcraft_render::View;
 
 use super::layout::Layout;
-use super::{Presenter, Rect};
+use super::transition::smart_interpolate;
+use super::{Presenter, Rect, Transition};
 
 /// What the presenter needs to show GPU frames: the window's wgpu state, and the egui ids the GPU
 /// canvas's two buffers are registered under (buffer, generation, size).
@@ -58,12 +59,26 @@ impl Drop for Out {
 }
 
 /// Draw the part of frame `p.current` on screen with the GPU canvas: `true` when it drew it (the
-/// CPU textures aren't needed this display frame).
+/// CPU textures aren't needed this display frame). A Smart Animate inside the frame (a Change to,
+/// a looping animation) is drawn as it is now, every display frame; other transitions are left to
+/// the CPU textures.
 pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Context, l: &Layout, now: f64) -> bool {
-    if p.gpu.is_none() || p.anim.is_some() {
+    if p.gpu.is_none() {
         return false;
     }
-    let doc = &l.disp;
+    let between;
+    let doc = match &p.anim {
+        None => &l.disp,
+        Some(a) if matches!(a.transition, Transition::SmartAnimate) && a.from_frame == p.current => {
+            let raw = ((now - a.start) / a.dur.max(1e-3)).clamp(0.0, 1.0);
+            if raw >= 1.0 {
+                return false;
+            }
+            between = smart_interpolate(&a.from_doc, a.from_frame, &l.disp, p.current, a.easing.eval(raw));
+            &between
+        }
+        Some(_) => return false,
+    };
     let Some(page) = doc.page_of(p.current) else { return false };
     let Some(bounds) = figcraft_render::export_bounds(doc, p.current) else { return false };
     let shown = l.clip.intersect(l.place.rect(bounds));
@@ -80,11 +95,14 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
     }
     let at = l.place.page(shown.min);
     let view = View { origin: (at.x, at.y), scale: l.scale * f64::from(ppp), width: w, height: h };
-    // Only the presented frame: the page's other frames are left out of the scene.
+    // Only the presented frame, and only what reaches the screen: the page's other frames and the
+    // frame's layers wholly off screen (a tall page's other sections, their videos) are left out.
     let mut solo = doc.clone();
     if let Some(pg) = solo.node_mut(page) {
         pg.children = vec![p.current];
     }
+    let b = l.place.page(shown.max);
+    hide_off_screen(&mut solo, p.current, figcraft_geom::Rect::new(at.x, at.y, b.x, b.y));
     let (t, _) = p.frame_clock(ctx, doc, p.current, now);
     let t0 = std::time::Instant::now();
     let Some(frame) = figcraft_gpu::canvas::present_at(&solo, page, &view, (w, h), t) else { return false };
@@ -94,4 +112,27 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
     let uv = Rect::from_min_max(egui::pos2(frame.uv[0], frame.uv[1]), egui::pos2(frame.uv[2], frame.uv[3]));
     painter.with_clip_rect(l.clip).image(id, shown, uv, egui::Color32::WHITE);
     true
+}
+
+/// Hide the layers under `root` that draw nothing inside `view` (page units), shadows and blurs
+/// counted: a hidden layer's subtree is skipped whole, and a layer partly in view is looked into.
+fn hide_off_screen(doc: &mut figcraft_doc::Document, root: figcraft_doc::NodeId, view: figcraft_geom::Rect) {
+    let mut hide = Vec::new();
+    let mut pending = doc.node(root).map(|n| n.children.clone()).unwrap_or_default();
+    while let Some(id) = pending.pop() {
+        let Some(n) = doc.node(id) else { continue };
+        if !n.visible {
+            continue;
+        }
+        match figcraft_render::export_bounds(doc, id) {
+            Some(b) if b.intersect(view).area() > 0.0 => pending.extend(n.children.iter().copied()),
+            // Nothing in view (or nothing drawn at all).
+            _ => hide.push(id),
+        }
+    }
+    for id in hide {
+        if let Some(n) = doc.node_mut(id) {
+            n.visible = false;
+        }
+    }
 }

@@ -345,11 +345,12 @@ fn render_one(doc: &Document, page: NodeId, view: &View, opts: &Options) -> Opti
 
 /// Render several nodes (in z-order) into an existing pixmap through `view`.
 pub fn render_nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap) {
-    nodes_into(doc, ids, view, pix, 0.0, None);
+    nodes_into(doc, ids, view, pix, 0.0, None, 0);
 }
 
 /// [`render_nodes_into`] `time` seconds into animated GIFs.
-fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, time: f64, under: Option<&backdrop::Under>) {
+/// `doc_id` as in [`Options::doc_id`]: non-zero keeps the isolated layers that don't move.
+fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, time: f64, under: Option<&backdrop::Under>, doc_id: u64) {
     let bounds = draw::Bounds::default();
     let ctx = draw::Ctx {
         doc,
@@ -365,8 +366,8 @@ fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, tim
         time,
         bounds: &bounds,
         page_at: (view.origin.0 * view.scale, view.origin.1 * view.scale),
-        cache: None,
-        images: 0,
+        cache: (doc_id != 0).then_some(doc_id),
+        images: if doc_id != 0 { layers::images_id(doc) } else { 0 },
         accelerate: false,
     };
     // 0, but inside an exporter's [`at_layer_depth`] its depth: one cap for both (#1082).
@@ -468,18 +469,26 @@ pub fn render_node(doc: &Document, id: NodeId, scale: f64) -> Option<Pixmap> {
 
 /// [`render_node`] `time` seconds into animated GIFs (the presenter plays them).
 pub fn render_node_at(doc: &Document, id: NodeId, scale: f64, time: f64) -> Option<Pixmap> {
-    area_at(doc, &[id], None, export_bounds(doc, id)?, scale, time)
+    area_at(doc, &[id], None, export_bounds(doc, id)?, scale, time, 0)
 }
 
 /// Rasterise `ids` (bottom to top) over page area `b` at `scale` (export): the image starts at the
 /// area's top-left and its sides round up to whole pixels. `None` past 16384 pixels a side.
 pub fn render_area(doc: &Document, ids: &[NodeId], b: Rect, scale: f64) -> Option<Pixmap> {
-    area_at(doc, ids, None, b, scale, 0.0)
+    area_at(doc, ids, None, b, scale, 0.0, 0)
 }
 
 /// [`render_area`] `time` seconds into animated GIFs (the presenter plays them).
 pub fn render_area_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time: f64) -> Option<Pixmap> {
-    area_at(doc, ids, None, b, scale, time)
+    area_at(doc, ids, None, b, scale, time, 0)
+}
+
+/// [`render_area_at`] drawn again and again over a document that keeps its unchanged nodes (the
+/// presenter redrawing a playing video's area): isolated layers with nothing moving in them (a
+/// caption's drop shadow over the video) are kept between calls under `doc_id`, as the canvas
+/// keeps them (see [`Options::doc_id`]). Pixel for pixel [`render_area_at`].
+pub fn render_area_kept_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time: f64, doc_id: u64) -> Option<Pixmap> {
+    area_at(doc, ids, None, b, scale, time, doc_id)
 }
 
 /// [`render_area`] for an export of layers that sit among `page_layers` (the page's top-level
@@ -487,10 +496,10 @@ pub fn render_area_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time:
 /// them on that page, clipped to the area (#2213). Only `ids` are drawn; the layers above stay
 /// out. Without such an effect it is [`render_area`].
 pub fn render_area_over(doc: &Document, ids: &[NodeId], page_layers: &[NodeId], b: Rect, scale: f64) -> Option<Pixmap> {
-    area_at(doc, ids, Some(page_layers), b, scale, 0.0)
+    area_at(doc, ids, Some(page_layers), b, scale, 0.0, 0)
 }
 
-fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Rect, scale: f64, time: f64) -> Option<Pixmap> {
+fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Rect, scale: f64, time: f64, doc_id: u64) -> Option<Pixmap> {
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(64.0) } else { 1.0 };
     let w = (b.width() * scale - 1e-6).ceil().max(1.0);
     let h = (b.height() * scale - 1e-6).ceil().max(1.0);
@@ -523,7 +532,7 @@ fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Re
         _ => None,
     };
     let under = beneath.as_ref().map(|(back, m)| backdrop::Under::new(back, (*m, *m), None));
-    nodes_into(doc, ids, &view, &mut pix, time, under.as_ref());
+    nodes_into(doc, ids, &view, &mut pix, time, under.as_ref(), doc_id);
     Some(pix)
 }
 
