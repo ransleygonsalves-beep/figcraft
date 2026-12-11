@@ -331,10 +331,11 @@ fn draw_top(
         no_strokes: Vec::new(),
         as_content: Vec::new(),
         blend_as_normal: if as_normal { vec![id] } else { Vec::new() },
+        drew_card_video: false,
     };
     b.node(id, view.transform(), 0)?;
     let Some(scene) = b.scene.take() else { return Ok(()) };
-    if let Some(key) = key {
+    if let Some(key) = key.filter(|_| !b.drew_card_video) {
         let scene = Arc::new(scene);
         layers.keep_node(key, Arc::clone(&scene));
         out.append(&scene, None);
@@ -420,6 +421,7 @@ pub fn draw_backdrop_into(
         no_strokes: Vec::new(),
         as_content: Vec::new(),
         blend_as_normal: Vec::new(),
+        drew_card_video: false,
     };
     // A blur's pixels are its padded layer (a rectangle, so the shape clips them); a pane's pixels
     // are its layer, with the shape's own coverage in the alpha.
@@ -500,6 +502,11 @@ pub trait Layers {
     /// `content` cut by `mask`'s luminance × alpha into one layer (a luminance mask; the CPU's
     /// `MaskType::Luminance`), kept under `key` when it was made before.
     fn luminance_masked(&mut self, _content: &Scene, _mask: &Layer, _width: u32, _height: u32, _key: Option<(u64, u64)>) -> Option<Layer> {
+        None
+    }
+    /// Video `hash`'s frame `time` seconds in, decoded by the graphics card straight into a
+    /// texture, as an image to draw (`None`: the renderer's own frame is drawn instead).
+    fn video(&mut self, _hash: &str, _data: &figcraft_doc::ImageData, _time: f64) -> Option<ImageData> {
         None
     }
     /// A layer kept from an earlier frame under `key` (`None`: there is none, or keeping is off).
@@ -630,6 +637,7 @@ pub fn supported(doc: &Document, page: NodeId) -> Result<(), Unsupported> {
         no_strokes: Vec::new(),
         as_content: Vec::new(),
         blend_as_normal: Vec::new(),
+        drew_card_video: false,
     };
     b.children(page, Affine::IDENTITY, 0)
 }
@@ -689,6 +697,9 @@ struct Builder<'a> {
     /// Nodes whose plus-darker blend the canvas applies itself (a step of their own): drawn here
     /// without it.
     blend_as_normal: Vec<NodeId>,
+    /// A video frame decoded on the card was drawn: its texture is reused for later frames, so
+    /// the scene must not be kept.
+    drew_card_video: bool,
 }
 
 /// What a node's visible effects need of the GPU, if anything.
@@ -995,9 +1006,12 @@ impl Builder<'_> {
             no_strokes: self.no_strokes.clone(),
             as_content: self.as_content.clone(),
             blend_as_normal: self.blend_as_normal.clone(),
+            drew_card_video: false,
         };
         f(&mut b)?;
-        Ok(b.scene.unwrap_or_default())
+        let (scene, card) = (b.scene.unwrap_or_default(), b.drew_card_video);
+        self.drew_card_video |= card;
+        Ok(scene)
     }
 
     fn node(&mut self, id: NodeId, parent_xf: Affine, depth: usize) -> Result<(), Unsupported> {
@@ -1119,6 +1133,7 @@ impl Builder<'_> {
             no_strokes: above.strokes,
             as_content: Vec::new(),
             blend_as_normal: Vec::new(),
+            drew_card_video: false,
         };
         if let Some(s) = &mut below.scene {
             let bg = background(self.doc, page);
@@ -1226,10 +1241,13 @@ impl Builder<'_> {
             no_strokes: self.no_strokes.clone(),
             as_content: self.as_content.clone(),
             blend_as_normal: self.blend_as_normal.clone(),
+            drew_card_video: false,
         };
         // The content only: the node's opacity and blend mode apply to the result, not inside it.
         sub.content(n, layer.transform() * parent * n.transform, depth)?;
-        sub.scene.take().ok_or(Unsupported::Structure)
+        let (scene, card) = (sub.scene.take(), sub.drew_card_video);
+        self.drew_card_video |= card;
+        scene.ok_or(Unsupported::Structure)
     }
 
     /// A node's own layer and the effects that read it, in the CPU's order: its content (and inner
@@ -1828,9 +1846,12 @@ impl Builder<'_> {
     }
 
     /// The paint's brush (`None`: it draws nothing), with its own blend mode's layer around it.
-    fn spec(&self, paint: &Paint, size: (f64, f64), scale: f64) -> Result<Option<BrushSpec>, Unsupported> {
+    fn spec(&mut self, paint: &Paint, size: (f64, f64), scale: f64) -> Result<Option<BrushSpec>, Unsupported> {
         if !paint.visible || paint.opacity <= 0.0 {
             return Ok(None);
+        }
+        if let Some(spec) = self.video_spec(paint, size) {
+            return Ok(Some(spec));
         }
         let op = paint.opacity.clamp(0.0, 1.0);
         let spec = match &paint.kind {
@@ -1866,6 +1887,32 @@ impl Builder<'_> {
             }
         };
         Ok(Some(spec))
+    }
+
+    /// A playing video filling its box, drawn from the frame the graphics card decoded into a
+    /// texture (`None`: not a video playing here, or one the renderer must draw: adjusted colours,
+    /// a document in another colour profile, a fit that leaves part of the box empty).
+    fn video_spec(&mut self, paint: &Paint, size: (f64, f64)) -> Option<BrushSpec> {
+        let PaintKind::Image(img) = &paint.kind else { return None };
+        let t = clock();
+        let data = self.doc.images.get(&img.image)?;
+        if t <= 0.0
+            || img.filters != figcraft_color::ImageFilters::default()
+            || self.doc.color_profile != figcraft_color::ColorProfile::Srgb
+            || !figcraft_render::video::is_video(Some(data))
+        {
+            return None;
+        }
+        let (w, h) = (f64::from(data.width.max(1)), f64::from(data.height.max(1)));
+        if !figcraft_render::paint::covers_box(img, w, h, size.0, size.1) {
+            return None;
+        }
+        let image = self.layers.video(&img.image, data, t)?;
+        self.drew_card_video = true;
+        let transform = figcraft_render::paint::image_transform(img, f64::from(image.width), f64::from(image.height), size.0, size.1);
+        let sampler =
+            ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Medium, alpha: paint.opacity.clamp(0.0, 1.0) };
+        Some(BrushSpec::Image(image, sampler, ts_affine(transform)))
     }
 
     fn fill_spec(&mut self, spec: &BrushSpec, path: &figcraft_geom::BezPath, rule: FillRule, xf: Affine) {

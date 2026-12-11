@@ -619,7 +619,58 @@ pub(crate) struct GpuLayers<'a> {
     pub queue: &'a Queue,
 }
 
+/// The videos the graphics card decodes for the canvas, by image hash: each decoder (or why there
+/// is none, so a video that can't is asked once) and the frame it gave last.
+#[cfg(windows)]
+type GpuVideos = HashMap<String, Result<(figcraft_video::gpu::GpuVideo, Option<(usize, Texture)>), String>>;
+
+#[cfg(windows)]
+fn gpu_videos() -> &'static Mutex<GpuVideos> {
+    static V: OnceLock<Mutex<GpuVideos>> = OnceLock::new();
+    V.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Video `hash`'s frame `time` seconds in (looping), decoded on the graphics card into a texture
+/// of `device`: the one given last while the frame due is the same.
+#[cfg(windows)]
+fn gpu_video_frame(device: &Device, hash: &str, data: &figcraft_doc::ImageData, time: f64) -> Option<Texture> {
+    let (k, _) = figcraft_render::video::clock(hash, Some(data), time)?;
+    let fps = figcraft_render::video::info(hash, Some(data))?.fps;
+    let mut all = gpu_videos().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !all.contains_key(hash) {
+        // A few videos at once: each holds a hardware decoder and its textures.
+        if all.len() >= 16 {
+            for h in all.keys() {
+                figcraft_render::video::served_on_gpu(h, false);
+            }
+            all.clear();
+        }
+        let opened = figcraft_video::gpu::GpuVideo::open(device, data.bytes.clone()).map(|v| (v, None));
+        if let Err(e) = &opened {
+            log::info!("video {hash} plays through the CPU: {e}");
+        }
+        figcraft_render::video::served_on_gpu(hash, opened.is_ok());
+        all.insert(hash.to_string(), opened);
+    }
+    let Some(Ok((video, last))) = all.get_mut(hash) else { return None };
+    if let Some((i, tex)) = last
+        && *i == k
+    {
+        return Some(tex.clone());
+    }
+    // The middle of the frame's time, so rounding never lands on its neighbour.
+    let tex = video.frame_at((k as f64 + 0.5) / fps).ok()?;
+    *last = Some((k, tex.clone()));
+    Some(tex)
+}
+
 impl crate::scene::Layers for GpuLayers<'_> {
+    #[cfg(windows)]
+    fn video(&mut self, hash: &str, data: &figcraft_doc::ImageData, time: f64) -> Option<ImageData> {
+        let tex = gpu_video_frame(self.device, hash, data, time)?;
+        Some(self.canvas.register_layer(tex))
+    }
+
     fn blurred(&mut self, scene: &Scene, width: u32, height: u32, sigma: f64) -> Option<Layer> {
         let texture = self.canvas.render_layer(self.device, self.queue, scene, width, height)?;
         self.blurred_texture(texture, sigma)

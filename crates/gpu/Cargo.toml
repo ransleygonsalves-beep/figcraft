@@ -25,6 +25,10 @@ tiny-skia = { workspace = true }
 vello = { version = "0.11", default-features = false, features = ["wgpu"] }
 wgpu = { workspace = true }
 
+# Videos decoded by the graphics card straight into the canvas's textures (Windows, Direct3D 12).
+[target.'cfg(windows)'.dependencies]
+figcraft-video = { workspace = true, features = ["gpu"] }
+
 [dev-dependencies]
 image = { workspace = true }
 pollster = "0.4"

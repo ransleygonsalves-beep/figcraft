@@ -23,6 +23,9 @@ mod system_windows;
 #[cfg(not(target_arch = "wasm32"))]
 pub use codec::{Player, Writer, codec_ready, set_codec};
 pub use container::{B_FRAMES, Clip, Info, is_mp4, probe};
+/// Decoding straight into the GPU canvas's textures (Windows, Direct3D 12).
+#[cfg(all(windows, feature = "gpu"))]
+pub use system_windows::gpu;
 
 /// The largest frame side taken (pixels): H.264's level 5.2 tops out about here.
 pub const MAX_SIDE: u32 = 8192;
@@ -44,5 +47,7 @@ pub fn codec_ready() -> bool {
     false
 }
 
+#[cfg(all(test, windows, feature = "gpu"))]
+mod gpu_tests;
 #[cfg(test)]
 mod tests;

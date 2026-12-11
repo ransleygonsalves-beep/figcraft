@@ -95,7 +95,8 @@ User-facing docs for accounts: `docs/server.md#accounts-and-version-history`.
   browsers use, so B-frames and HEVC play. Cisco's OpenH264 is for writing MP4s, and plays only
   H.264 without B-frames (the Linux fallback). FFmpeg is out (LGPL/GPL isn't on the licence list).
 - **The fork's one exception to `unsafe_code = "forbid"`:** `crates/video` denies it instead, and
-  only `src/system_windows.rs` and `src/system_macos.rs` allow it (`#![allow(unsafe_code)]`), each
+  only `src/system_windows.rs` (with its child `system_windows/gpu.rs`, the `gpu` feature: hardware
+  decode into shared Direct3D 12 textures for the GPU canvas) and `src/system_macos.rs` allow it (`#![allow(unsafe_code)]`), each
   `unsafe` block with a `// SAFETY:` note. Keep it there; nothing else in the fork uses `unsafe`.
 - Cisco's library is downloaded from Cisco only after the user allows it in the app (no command
   allows it); each platform's `.bz2` SHA-256 is pinned in `video_export::codec::BUILD`, and the

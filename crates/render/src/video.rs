@@ -88,6 +88,22 @@ pub fn live<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Mark video `hash` as decoded by the GPU canvas itself (straight into its textures): playback
+/// then reads none of its frames ahead here, and keys its layers on the frame due.
+pub fn served_on_gpu(hash: &str, yes: bool) {
+    let mut s = gpu_served().lock().unwrap_or_else(PoisonError::into_inner);
+    if yes {
+        s.insert(hash.to_string());
+    } else {
+        s.remove(hash);
+    }
+}
+
+fn gpu_served() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
 /// In [`live`] playback, which frame video `hash` draws when frame `k` is due (the key for
 /// layers kept between frames, so a late frame is drawn again when it arrives); `k` elsewhere.
 /// It asks for frame `k` too: a layer kept under its key draws nothing, and the read-ahead must
@@ -95,6 +111,7 @@ pub fn live<R>(f: impl FnOnce() -> R) -> R {
 pub fn shown_index(hash: &str, data: Option<&ImageData>, filters: &ImageFilters, profile: ColorProfile, k: usize) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     if LIVE.with(Cell::get)
+        && !gpu_served().lock().unwrap_or_else(PoisonError::into_inner).contains(hash)
         && let Some(data) = data
         && let Some((i, _)) = ahead(hash, data, filters, profile).due(k).peek(k)
     {

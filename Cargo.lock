@@ -2469,6 +2469,7 @@ dependencies = [
  "figcraft-geom",
  "figcraft-render",
  "figcraft-text",
+ "figcraft-video",
  "image",
  "log",
  "pollster 0.4.0",
@@ -2697,6 +2698,8 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation 0.3.2",
  "openh264",
+ "pollster 0.4.0",
+ "wgpu",
  "windows",
 ]
 

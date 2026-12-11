@@ -2771,3 +2771,50 @@ fn canvas_frame_timings() {
         }
     }
 }
+
+/// A playing video's frames come from the graphics card's decoder straight into the canvas: the
+/// frame due draws (nearer the CPU decoder's same frame than its frame six on), and a frame drawn
+/// again once its texture held later frames draws itself again, not what the texture holds now.
+/// Skips without a Direct3D 12 adapter or a hardware decoder.
+#[cfg(windows)]
+#[test]
+fn a_video_decoded_on_the_card_draws_the_frame_due() {
+    const CLIP: &[u8] = include_bytes!("../../render/src/testdata/counter-96x64-24fps.mp4");
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::DX12;
+    let instance = wgpu::Instance::new(desc);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        eprintln!("no Direct3D 12 adapter: skipping");
+        return;
+    };
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else { return };
+    let data = figcraft_doc::ImageData { bytes: Arc::new(CLIP.to_vec()), width: 96, height: 64 };
+    if let Err(e) = figcraft_video::gpu::GpuVideo::open(&device, data.bytes.clone()) {
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let mut d = Document::new("card video");
+    let p = d.first_page().unwrap();
+    let r = d.create(p, NodeKind::Rectangle, "video", 0.0, 0.0, 96.0, 64.0).unwrap();
+    d.images.insert("card-video-test".into(), data.clone());
+    d.get_mut(r).unwrap().fills = vec![Paint::image("card-video-test", figcraft_color::ImageScaleMode::Fill)];
+    let view = View { origin: (0.0, 0.0), scale: 1.0, width: 96, height: 64 };
+    let mut canvas = CanvasGpu::new(&device, 96, 64).unwrap();
+    let at = |k: usize| (k as f64 + 0.5) / 24.0;
+    let mut draw = |k: usize| scene::at_time(at(k), || single_scene_pixels(&mut canvas, &device, &queue, &d, &view)).unwrap();
+    let mut cpu = figcraft_video::Player::new(figcraft_video::Clip::open(data.bytes.clone()).unwrap()).unwrap();
+    let (six, twelve) = (cpu.frame(6).unwrap().rgba, cpu.frame(12).unwrap().rgba);
+    let distance = |a: &[u8], b: &[u8]| -> f64 {
+        a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (x, y))| f64::from(x.abs_diff(*y))).sum::<f64>() / (a.len() as f64 * 0.75)
+    };
+    let first = draw(6);
+    let (near, far) = (distance(first.data(), &six), distance(first.data(), &twelve));
+    assert!(near < far, "frame 6 drawn is {near:.1} from frame 6 and {far:.1} from frame 12");
+    // More frames than the decoder has textures, then frame 6 again.
+    for k in 7..=18 {
+        draw(k);
+    }
+    let again = draw(6);
+    let (near, far) = (distance(again.data(), &six), distance(again.data(), &twelve));
+    assert!(near < far, "frame 6 drawn again is {near:.1} from frame 6 and {far:.1} from frame 12");
+}

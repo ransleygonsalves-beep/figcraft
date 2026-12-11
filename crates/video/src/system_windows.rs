@@ -28,6 +28,9 @@ use windows::core::GUID;
 
 use crate::Frame;
 
+#[cfg(feature = "gpu")]
+pub mod gpu;
+
 /// What one open video is asked.
 enum Req {
     Open { id: u64, bytes: Arc<Vec<u8>>, reply: Sender<Result<(), String>> },
