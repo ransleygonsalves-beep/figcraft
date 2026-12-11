@@ -330,11 +330,19 @@ fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "account.publish";
     let (doc, draft) = s.ds().map(|ds| (ds.doc.clone(), ds.uid))?;
     let name = string(p, "name").unwrap_or_else(|| doc.name.clone());
+    let team = string(p, "team").filter(|t| !t.is_empty());
     let snapshot = Replica::new((*doc).clone()).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
     let (server, replies) = publish_in_parts(s, CMD, p, name, snapshot)?;
     let Some(AccountReply::Published { file }) = replies.first().cloned() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
+    // Into the team before it opens, so it opens as the team's file. The file is kept either way:
+    // a refusal (taken out of the team meanwhile, a viewer's seat) leaves it in your Drafts, and
+    // says so (`teamError`) rather than failing a save that happened.
+    let moved = team.map(|team| {
+        let req = AccountReq::MoveFile { file: file.clone(), team: Some(team.clone()) };
+        as_me(s, CMD, &json!({"server": server}), vec![req]).map(|_| team).map_err(|e| e.to_string())
+    });
     // The file becomes the server's in its own tab: the server's copy arrives there (with what
     // changed meanwhile merged in), so there is one tab and what anyone changes syncs. A tab
     // closed meanwhile gets the server's copy in a tab of its own.
@@ -347,7 +355,24 @@ fn publish(s: &mut Session, p: &Value) -> Result<Value> {
         live.tab = Some(draft);
         live.adopt = Some(doc);
     }
-    Ok(json!({"server": server, "file": file, "document": draft}))
+    let mut out = json!({"server": server, "file": file, "document": draft});
+    match moved {
+        Some(Ok(team)) => out["team"] = json!(team),
+        Some(Err(why)) => out["teamError"] = json!(why),
+        None => {}
+    }
+    Ok(out)
+}
+
+/// `account.useTeam`: the team you work in on a server (kept in the preferences), or none.
+fn use_team(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "account.useTeam";
+    let server = server_of(s, CMD, p)?;
+    match string(p, "team").filter(|t| !t.is_empty()) {
+        Some(team) => s.prefs.current_teams.insert(server.clone(), team),
+        None => s.prefs.current_teams.remove(&server),
+    };
+    Ok(json!({"server": server, "team": s.prefs.current_teams.get(&server)}))
 }
 
 fn members(s: &mut Session, p: &Value) -> Result<Value> {
@@ -732,7 +757,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "account.publish",
             "Publish to your server",
-            "{server?, name? (default the file's)}  keeps a copy of the open file on the server, owned by your account, and opens it (in a tab of its own, live): {server, file}",
+            "{server?, name? (default the file's), team? (a team's id: the file goes into it)}  keeps a copy of the open file on the server, owned by your account, and opens it (in a tab of its own, live): {server, file, team?} (a team that refused the file: {teamError}, and the file stays in your drafts)",
             false,
             publish
         ),
@@ -952,6 +977,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{server?, file, team? (a team's id; none: back to its owner's drafts)}  (its owner or an admin; into a team you are in unless an admin)",
             false,
             move_file
+        ),
+        spec!(
+            "account.useTeam",
+            "Switch team",
+            "{server?, team? (a team's id; none: no team, your drafts)}  the team you work in on the server, kept in the preferences: Home's switcher shows it and the files you make go into it → {server, team}",
+            false,
+            use_team
         ),
     ]
 }

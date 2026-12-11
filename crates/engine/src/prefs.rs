@@ -93,6 +93,10 @@ pub struct Prefs {
     /// After an hour with the app open, the interface turns blue and asks whether you've had some
     /// water (an easter egg; off at the bottom of Help, About FigCraft).
     pub water_reminder: bool,
+    /// Draw the canvas with the GPU rasterizer (`figcraft-gpu`) on desktop where it can, leaving
+    /// the frames it can't draw exactly to the CPU renderer. Off by default: the CPU renderer is
+    /// the reference, and a device without a usable adapter or textures large enough stays on it.
+    pub gpu_canvas: bool,
     /// How large the whole interface is drawn, relative to the system's display scale: 1.0 is the
     /// system's own size, 1.25 a quarter larger (kept between [`UI_SCALE_MIN`] and
     /// [`UI_SCALE_MAX`]). The canvas zoom is separate.
@@ -171,6 +175,11 @@ pub struct Prefs {
     /// for updates by themselves. A file naming another one doesn't contact its server (#1097).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub team_libraries: Vec<String>,
+    /// The team you work in on each server you sign in to, as server address → team id
+    /// (`account.useTeam`): Home's team switcher shows it and the files you make go into it. Missing: none,
+    /// your Drafts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub current_teams: BTreeMap<String, String>,
 }
 
 /// Recently run actions kept for the Actions palette (newest first).
@@ -195,6 +204,7 @@ impl Default for Prefs {
             user_name: cmd::comment::DEFAULT_AUTHOR.into(),
             reduce_motion: false,
             water_reminder: true,
+            gpu_canvas: false,
             ui_scale: 1.0,
             auto_save: false,
             invite_links: None,
@@ -216,6 +226,7 @@ impl Default for Prefs {
             board_grid: Default::default(),
             recent_actions: Vec::new(),
             team_libraries: Vec::new(),
+            current_teams: BTreeMap::new(),
         }
     }
 }

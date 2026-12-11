@@ -155,13 +155,17 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
                 None => still(img, data, w, h, scale, doc, preview)?,
             };
             let transform = image_transform(img, f64::from(pm.width()), f64::from(pm.height()), w, h);
+            // A playing video's or GIF's frames scale bilinearly, as video players and browsers
+            // scale them: a frame shows for a moment, and bicubic made each one cost several
+            // times as much to draw (a full-width video, every display frame).
+            let quality = if moving.is_some() { FilterQuality::Bilinear } else { FilterQuality::Bicubic };
             if img.scale_mode == ImageScaleMode::Tile {
-                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Repeat, quality: FilterQuality::Bicubic, opacity: op, transform });
+                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Repeat, quality, opacity: op, transform });
             }
             // An image covering the whole box fills it to its edges (a transparent border would
             // fade them where the image is scaled up).
             if covers_box(img, f64::from(pm.width()), f64::from(pm.height()), w, h) {
-                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Pad, quality: FilterQuality::Bicubic, opacity: op, transform });
+                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Pad, quality, opacity: op, transform });
             }
             // Fit/Crop: a transparent 1-px border so Pad spreads transparency, not edge pixels.
             // A GIF's later frames each show once per loop: not worth caching padded.
@@ -170,7 +174,7 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
                 None => crate::images::padded(&img.image, &img.filters, doc.color_profile, &pm)?,
             };
             let transform = Transform::from_translate(-1.0, -1.0).post_concat(transform);
-            Some(Prepared::Pattern { pixmap: padded, mode: SpreadMode::Pad, quality: FilterQuality::Bicubic, opacity: op, transform })
+            Some(Prepared::Pattern { pixmap: padded, mode: SpreadMode::Pad, quality, opacity: op, transform })
         }
         PaintKind::Pattern(pt) => crate::pattern::prepare(doc, pt, w, h, scale, time, op),
     }
@@ -200,7 +204,7 @@ pub(crate) fn fills_box_opaque(doc: &Document, img: &ImagePaint, w: f64, h: f64)
 }
 
 /// Whether an image paint covers its whole `w` × `h` box: Fill always, Crop when its frame does.
-fn covers_box(img: &ImagePaint, iw: f64, ih: f64, w: f64, h: f64) -> bool {
+pub fn covers_box(img: &ImagePaint, iw: f64, ih: f64, w: f64, h: f64) -> bool {
     match img.scale_mode {
         ImageScaleMode::Fill => true,
         ImageScaleMode::Crop => {

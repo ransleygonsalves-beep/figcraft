@@ -12,7 +12,32 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
     let ppp = f64::from(ctx.pixels_per_point());
     let px = l.scale * ppp;
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    let to_tex = p.texture(ctx, &l.disp, p.current, px, now);
+    // What of the presented frame is on screen (page units): its videos play there only, and a
+    // transition is rendered there only.
+    let page_rect = |r: Rect| {
+        let (a, b) = (l.place.page(r.min), l.place.page(r.max));
+        figcraft_geom::Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+    };
+    let (view, screen) = (page_rect(l.clip), page_rect(l.screen));
+    // On the GPU canvas the frame in view is drawn there (overlays still come from the CPU
+    // textures, over it); a transition draws from the CPU textures.
+    #[cfg(not(target_arch = "wasm32"))]
+    let on_gpu = super::gpu::draw(p, painter, ctx, l, now);
+    #[cfg(target_arch = "wasm32")]
+    let on_gpu = false;
+    // A transition starting from a frame the GPU drew has no CPU picture of it yet: one, once.
+    if p.gpu.is_some()
+        && let Some(a) = &p.anim
+        && a.from_tex.is_none()
+        && !matches!(a.transition, Transition::SmartAnimate)
+    {
+        let (from_doc, from_frame) = (a.from_doc.clone(), a.from_frame);
+        let tex = p.texture(ctx, &from_doc, from_frame, px, now, None);
+        if let Some(a) = p.anim.as_mut() {
+            a.from_tex = tex;
+        }
+    }
+    let to_tex = if on_gpu { None } else { p.texture(ctx, &l.disp, p.current, px, now, Some(view)) };
     // A Smart Animate inside the presented frame (Change to): which part of it changes, once.
     if let Some(a) = p.anim.as_mut()
         && a.region.is_none()
@@ -21,68 +46,21 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
         a.region = Some(if a.from_frame == p.current { changed_area(&a.from_doc, &l.disp, p.current) } else { None });
     }
     // Transition progress.
-    let mut drawn = false;
+    let mut drawn = on_gpu;
     if let Some(a) = &p.anim {
         let raw = ((now - a.start) / a.dur.max(1e-3)).clamp(0.0, 1.0);
         if raw >= 1.0 {
             p.anim = None;
+        } else if on_gpu {
+            // The GPU canvas drew this in-between frame itself (a Smart Animate inside the frame).
+            ctx.request_repaint();
         } else {
             ctx.request_repaint();
             let e = a.easing.eval(raw);
-            let from_place = a.from_doc.world_bounds(a.from_frame).map(|fb| Place::centered(fb, l.screen.center(), l.scale));
             if matches!(a.transition, Transition::SmartAnimate) {
-                #[cfg(not(target_arch = "wasm32"))]
-                let t0 = std::time::Instant::now();
-                let tmp = smart_interpolate(&a.from_doc, a.from_frame, &l.disp, p.current, e);
-                if let (Some(Some(area)), Some(to)) = (a.region, &to_tex) {
-                    // Only `area` changes: the rest is the frame as it ends, already rendered, and
-                    // the area alone is rendered as it is now (every layer of the frame in it, so
-                    // what lies over or under the change draws as it does in the whole frame).
-                    if let Some(pix) = figcraft_render::render_area_at(&tmp, &[p.current], area, texture_scale(ctx, area, px), 0.0) {
-                        let tex = anim_texture(&mut p.anim_tex, ctx, crate::render_worker::screen_image(&pix, tmp.color_profile));
-                        let hole = l.clip.intersect(l.place.rect(area));
-                        for part in base_parts(l.clip, Some(hole)) {
-                            painter.with_clip_rect(part).image(to.tex.id(), l.place.rect(to.bounds), uv, Color32::WHITE);
-                        }
-                        painter.with_clip_rect(l.clip).image(tex.id(), l.place.rect(area), uv, Color32::WHITE);
-                        drawn = true;
-                    }
-                } else if let Some(b) = figcraft_render::export_bounds(&tmp, p.current)
-                    && let Some(pix) = figcraft_render::render_node(&tmp, p.current, texture_scale(ctx, b, px))
-                {
-                    let tex = anim_texture(&mut p.anim_tex, ctx, crate::render_worker::screen_image(&pix, tmp.color_profile));
-                    painter.with_clip_rect(l.screen).image(tex.id(), l.place.rect(b), uv, Color32::WHITE);
-                    drawn = true;
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    p.render_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                }
-            } else if let (Some(ft), Some(to), Some(fp)) = (&a.from_tex, &to_tex, from_place) {
-                let f = transition_frames(a.transition, e as f32);
-                let from_rect = fp.rect(ft.bounds);
-                let from_frame_rect = a.from_doc.world_bounds(a.from_frame).map(|b| fp.rect(b)).unwrap_or(from_rect);
-                let to_rect = l.place.rect(to.bounds);
-                let off = |r: Rect, o: (f32, f32)| vec2(r.width() * o.0, r.height() * o.1);
-                // Without a device a dissolve shows both frames whole; on one, the screen clips.
-                let dissolve_both = l.device.is_none() && matches!(a.transition, Transition::Dissolve);
-                let clip = painter.with_clip_rect(if dissolve_both { l.screen.union(from_frame_rect) } else { l.screen });
-                let draw_from = |p: &egui::Painter| {
-                    if f.from_alpha > 0.0 {
-                        p.image(ft.tex.id(), from_rect.translate(off(from_frame_rect, f.from_off)), uv, Color32::WHITE.gamma_multiply(f.from_alpha));
-                    }
-                };
-                let draw_to = |p: &egui::Painter| {
-                    p.image(to.tex.id(), to_rect.translate(off(l.screen, f.to_off)), uv, Color32::WHITE.gamma_multiply(f.to_alpha));
-                };
-                if f.from_on_top {
-                    draw_to(&clip);
-                    draw_from(&clip);
-                } else {
-                    draw_from(&clip);
-                    draw_to(&clip);
-                }
-                drawn = true;
+                drawn = smart_animate(p, painter, ctx, l, to_tex.as_ref(), (view, screen), e);
+            } else if let Some(to) = &to_tex {
+                drawn = cut(painter, l, a, to, e);
             }
         }
     }
@@ -136,7 +114,7 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
             let c = crate::theme::doc_c32(ctx, bgc);
             on_screen.rect_filled(l.screen, CornerRadius::ZERO, c.gamma_multiply(raw as f32));
         }
-        if let Some(tex) = p.texture(ctx, &l.disp, *id, px, now) {
+        if let Some(tex) = p.texture(ctx, &l.disp, *id, px, now, None) {
             let r = place.rect(tex.bounds).translate(vec2(orect.width() * f.to_off.0, orect.height() * f.to_off.1));
             on_screen.image(tex.tex.id(), r, uv, Color32::WHITE.gamma_multiply(f.to_alpha));
         }
@@ -153,6 +131,101 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
         }
         ctx.request_repaint();
     }
+}
+
+/// A transition between two frames (dissolve, move, push, slide…) at eased progress `e`: both
+/// frames' textures placed as it goes. False without the frame it leaves.
+fn cut(painter: &egui::Painter, l: &Layout, a: &super::Anim, to: &super::FrameTex, e: f64) -> bool {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let from_place = a.from_doc.world_bounds(a.from_frame).map(|fb| Place::centered(fb, l.screen.center(), l.scale));
+    let (Some(ft), Some(fp)) = (&a.from_tex, from_place) else { return false };
+    let f = transition_frames(a.transition, e as f32);
+    let from_rect = fp.rect(ft.bounds);
+    let from_frame_rect = a.from_doc.world_bounds(a.from_frame).map(|b| fp.rect(b)).unwrap_or(from_rect);
+    let to_rect = l.place.rect(to.bounds);
+    let off = |r: Rect, o: (f32, f32)| vec2(r.width() * o.0, r.height() * o.1);
+    // Without a device a dissolve shows both frames whole; on one, the screen clips.
+    let dissolve_both = l.device.is_none() && matches!(a.transition, Transition::Dissolve);
+    let clip = painter.with_clip_rect(if dissolve_both { l.screen.union(from_frame_rect) } else { l.screen });
+    let draw_from = |p: &egui::Painter| {
+        if f.from_alpha > 0.0 {
+            p.image(ft.tex.id(), from_rect.translate(off(from_frame_rect, f.from_off)), uv, Color32::WHITE.gamma_multiply(f.from_alpha));
+        }
+    };
+    let draw_to = |p: &egui::Painter| {
+        p.image(to.tex.id(), to_rect.translate(off(l.screen, f.to_off)), uv, Color32::WHITE.gamma_multiply(f.to_alpha));
+    };
+    if f.from_on_top {
+        draw_to(&clip);
+        draw_from(&clip);
+    } else {
+        draw_from(&clip);
+        draw_to(&clip);
+    }
+    true
+}
+
+/// One display frame of a Smart Animate: the in-between document rendered where it is on screen
+/// (`view`: the frame's part on screen; `screen`: the whole screen, page units), over the frame as
+/// it ends. Whether it drew.
+fn smart_animate(
+    p: &mut Presenter,
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    l: &Layout,
+    to_tex: Option<&super::FrameTex>,
+    (view, screen): (figcraft_geom::Rect, figcraft_geom::Rect),
+    e: f64,
+) -> bool {
+    let px = l.scale * f64::from(ctx.pixels_per_point());
+    let Some(a) = &p.anim else { return false };
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let mut drawn = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let t0 = std::time::Instant::now();
+    let tmp = smart_interpolate(&a.from_doc, a.from_frame, &l.disp, p.current, e);
+    // Its videos and GIFs play on through the animation (time 0 showed their first frame).
+    let t = p.frame_clock(ctx, &l.disp, p.current, p.clock).0;
+    let Some(a) = &p.anim else { return false };
+    // Only what is on screen is rendered, every display frame of the transition: a
+    // change spread over a tall page rendered all of it each time (about a second a
+    // display frame on a 12,000 px page, for the whole of a 10 s animation).
+    let in_view = a.region.flatten().map(|area| area.intersect(view));
+    if let (Some(area), Some(to)) = (in_view, to_tex)
+        && !(area.width() > 0.0 && area.height() > 0.0)
+    {
+        // The change is all off screen: the frame as it ends shows.
+        painter.with_clip_rect(l.clip).image(to.tex.id(), l.place.rect(to.bounds), uv, Color32::WHITE);
+        drawn = true;
+    } else if let (Some(area), Some(to)) = (in_view, to_tex) {
+        // Only `area` changes: the rest is the frame as it ends, already rendered, and
+        // the area alone is rendered as it is now (every layer of the frame in it, so
+        // what lies over or under the change draws as it does in the whole frame).
+        if let Some(pix) =
+            figcraft_render::render_area_kept_at(&tmp, &[p.current], area, texture_scale(ctx, area, px), t, super::actions::KEPT_LAYERS)
+        {
+            let tex = anim_texture(&mut p.anim_tex, ctx, crate::render_worker::screen_image(&pix, tmp.color_profile));
+            let hole = l.clip.intersect(l.place.rect(area));
+            for part in base_parts(l.clip, Some(hole)) {
+                painter.with_clip_rect(part).image(to.tex.id(), l.place.rect(to.bounds), uv, Color32::WHITE);
+            }
+            painter.with_clip_rect(l.clip).image(tex.id(), l.place.rect(area), uv, Color32::WHITE);
+            drawn = true;
+        }
+    } else if let Some(b) = figcraft_render::export_bounds(&tmp, p.current).map(|b| b.intersect(screen))
+        && b.width() > 0.0
+        && b.height() > 0.0
+        && let Some(pix) = figcraft_render::render_area_kept_at(&tmp, &[p.current], b, texture_scale(ctx, b, px), t, super::actions::KEPT_LAYERS)
+    {
+        let tex = anim_texture(&mut p.anim_tex, ctx, crate::render_worker::screen_image(&pix, tmp.color_profile));
+        painter.with_clip_rect(l.screen).image(tex.id(), l.place.rect(b), uv, Color32::WHITE);
+        drawn = true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        p.render_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+    drawn
 }
 
 /// A wheel turned notch by notch stops between notches: the view counts as moving until it has
@@ -214,6 +287,11 @@ pub(super) enum Change {
 /// layers it holds), when what every layer draws with does (styles, variables, images, colour
 /// profile), or when the area is most of the frame.
 pub(super) fn change(from: &Document, to: &Document, frame: NodeId) -> Change {
+    change_within(from, to, frame, MOST_OF_THE_FRAME)
+}
+
+/// [`change`], where an area past `most` of the frame counts as all of it.
+fn change_within(from: &Document, to: &Document, frame: NodeId, most: f64) -> Change {
     const MARGIN: f64 = 8.0;
     let Some(whole) = to.world_render_bounds(frame) else { return Change::Whole };
     if from.styles != to.styles
@@ -252,7 +330,7 @@ pub(super) fn change(from: &Document, to: &Document, frame: NodeId) -> Change {
     let area = area.inflate(MARGIN, MARGIN).intersect(whole);
     if !(area.width() > 0.0 && area.height() > 0.0) {
         Change::Nothing
-    } else if area.area() <= whole.area() * MOST_OF_THE_FRAME {
+    } else if area.area() <= whole.area() * most {
         Change::Area(area)
     } else {
         Change::Whole
@@ -261,7 +339,8 @@ pub(super) fn change(from: &Document, to: &Document, frame: NodeId) -> Change {
 
 /// The area of a [`change`], when it is one small enough to draw on its own.
 pub(super) fn changed_area(from: &Document, to: &Document, frame: NodeId) -> Option<figcraft_geom::Rect> {
-    match change(from, to, frame) {
+    // However much of the frame it is: a transition renders the part of it on screen.
+    match change_within(from, to, frame, f64::INFINITY) {
         Change::Area(a) => Some(a),
         _ => None,
     }

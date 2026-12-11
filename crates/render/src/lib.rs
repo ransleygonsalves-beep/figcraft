@@ -17,6 +17,7 @@ pub mod grain;
 pub mod image_profile;
 pub mod images;
 mod layer_budget;
+mod layers;
 pub mod lod;
 pub mod paint;
 pub mod pattern;
@@ -26,8 +27,12 @@ pub mod shadow;
 pub mod video;
 
 pub use dots::Dots;
-pub use draw::{at_layer_depth, layer_depth, node_outline, paint_bounds, stroke_fill, subtree_outline, ts_path};
+pub use draw::{
+    at_layer_depth, layer_bounds, layer_depth, node_outline, paint_bounds, stroke_area, stroke_fill, stroke_rule, subtree_outline, ts_path,
+};
 pub use export_depth::{ExportDepthError, MAX_EXPORT_DEPTH, check_export_depth};
+pub use fx::{Accelerator, GlassPaint, set_accelerator};
+pub use layers::images_id;
 pub use retained::{Begun, Retained, Steps, Work};
 pub use tiny_skia::{FillRule, Pixmap};
 
@@ -85,10 +90,18 @@ pub struct Options {
     /// smaller copy (see [`images::shown`]). Off for everything that must be exact (exports,
     /// thumbnails); no effect in outline mode.
     pub lod: bool,
+    /// A stable id for the document (the canvas passes the document's address), letting isolated
+    /// layers that didn't change be kept between renders (see [`layers`]). `0` draws every render
+    /// from the document, as exports and thumbnails must.
+    pub doc_id: u64,
     pub magnified_image_pixels: bool,
     /// A dot grid over the background, under the layers (a board's canvas; drawn only where the
     /// background is).
     pub dots: Option<Dots>,
+    /// Whether the raster effects (blur, glass, shadows) may run on the window's GPU: only the
+    /// canvas asks for that, and only while its GPU preference is on. Exports and thumbnails stay
+    /// on the CPU whatever the window has, as they must be exact and independent.
+    pub accelerate: bool,
 }
 
 pub(crate) fn new_pixmap(w: u32, h: u32) -> Option<Pixmap> {
@@ -129,7 +142,10 @@ pub fn render_view(doc: &Document, page: NodeId, view: &View, opts: &Options) ->
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pool) = band_pool() {
         let threads = pool.current_num_threads().clamp(1, 16) as u32;
-        let bands = threads.min(view.height / 96).max(1);
+        // Layers whose effects read their backdrop (glass, background blur) hand the window's GPU
+        // one submission a band and wait for it: with those, a band more costs a round-trip and buys
+        // little (the layers below the band are drawn in parallel either way).
+        let bands = if opts.accelerate && backdrop_effects(doc, page) { threads.min(2) } else { threads.min(view.height / 96).max(1) };
         if bands > 1
             && view.width.saturating_mul(view.height) > 300_000
             && let Some(p) = pool.install(|| render_bands(doc, page, view, opts, bands))
@@ -190,6 +206,11 @@ fn render_columns(doc: &Document, page: NodeId, view: &View, opts: &Options, ban
         out.draw_pixmap(x0 as i32, 0, part.as_ref(), &copy, tiny_skia::Transform::identity(), None);
     }
     Some(out)
+}
+
+/// Whether the page has a layer whose effects read its backdrop (glass, background blur).
+fn backdrop_effects(doc: &Document, page: NodeId) -> bool {
+    doc.subtree(page).iter().skip(1).any(|id| doc.node(*id).is_some_and(backdrop::has_effects))
 }
 
 /// The stack a thread that renders needs (#1082). A level of the layer tree takes about 6.5 KB of
@@ -304,6 +325,10 @@ fn render_one(doc: &Document, page: NodeId, view: &View, opts: &Options) -> Opti
         under: None,
         time: 0.0,
         bounds: &bounds,
+        page_at: (view.origin.0 * view.scale, view.origin.1 * view.scale),
+        cache: (opts.doc_id != 0).then_some(opts.doc_id),
+        images: if opts.doc_id != 0 { layers::images_id(doc) } else { 0 },
+        accelerate: opts.accelerate,
     };
     let xf = view.transform();
     let Some(p) = doc.node(page) else { return Some(pix) };
@@ -320,11 +345,12 @@ fn render_one(doc: &Document, page: NodeId, view: &View, opts: &Options) -> Opti
 
 /// Render several nodes (in z-order) into an existing pixmap through `view`.
 pub fn render_nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap) {
-    nodes_into(doc, ids, view, pix, 0.0, None);
+    nodes_into(doc, ids, view, pix, 0.0, None, 0);
 }
 
 /// [`render_nodes_into`] `time` seconds into animated GIFs.
-fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, time: f64, under: Option<&backdrop::Under>) {
+/// `doc_id` as in [`Options::doc_id`]: non-zero keeps the isolated layers that don't move.
+fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, time: f64, under: Option<&backdrop::Under>, doc_id: u64) {
     let bounds = draw::Bounds::default();
     let ctx = draw::Ctx {
         doc,
@@ -339,6 +365,10 @@ fn nodes_into(doc: &Document, ids: &[NodeId], view: &View, pix: &mut Pixmap, tim
         under,
         time,
         bounds: &bounds,
+        page_at: (view.origin.0 * view.scale, view.origin.1 * view.scale),
+        cache: (doc_id != 0).then_some(doc_id),
+        images: if doc_id != 0 { layers::images_id(doc) } else { 0 },
+        accelerate: false,
     };
     // 0, but inside an exporter's [`at_layer_depth`] its depth: one cap for both (#1082).
     let depth = draw::layer_depth();
@@ -365,6 +395,10 @@ pub(crate) fn fills_alone(doc: &Document, n: &figcraft_doc::Node, view: &View) -
         under: None,
         time: 0.0,
         bounds: &bounds,
+        page_at: (view.origin.0 * view.scale, view.origin.1 * view.scale),
+        cache: None,
+        images: 0,
+        accelerate: false,
     };
     draw::draw_fills(&ctx, &mut pix, n, view.transform() * doc.world_transform(n.id));
     Some(pix)
@@ -435,18 +469,26 @@ pub fn render_node(doc: &Document, id: NodeId, scale: f64) -> Option<Pixmap> {
 
 /// [`render_node`] `time` seconds into animated GIFs (the presenter plays them).
 pub fn render_node_at(doc: &Document, id: NodeId, scale: f64, time: f64) -> Option<Pixmap> {
-    area_at(doc, &[id], None, export_bounds(doc, id)?, scale, time)
+    area_at(doc, &[id], None, export_bounds(doc, id)?, scale, time, 0)
 }
 
 /// Rasterise `ids` (bottom to top) over page area `b` at `scale` (export): the image starts at the
 /// area's top-left and its sides round up to whole pixels. `None` past 16384 pixels a side.
 pub fn render_area(doc: &Document, ids: &[NodeId], b: Rect, scale: f64) -> Option<Pixmap> {
-    area_at(doc, ids, None, b, scale, 0.0)
+    area_at(doc, ids, None, b, scale, 0.0, 0)
 }
 
 /// [`render_area`] `time` seconds into animated GIFs (the presenter plays them).
 pub fn render_area_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time: f64) -> Option<Pixmap> {
-    area_at(doc, ids, None, b, scale, time)
+    area_at(doc, ids, None, b, scale, time, 0)
+}
+
+/// [`render_area_at`] drawn again and again over a document that keeps its unchanged nodes (the
+/// presenter redrawing a playing video's area): isolated layers with nothing moving in them (a
+/// caption's drop shadow over the video) are kept between calls under `doc_id`, as the canvas
+/// keeps them (see [`Options::doc_id`]). Pixel for pixel [`render_area_at`].
+pub fn render_area_kept_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time: f64, doc_id: u64) -> Option<Pixmap> {
+    area_at(doc, ids, None, b, scale, time, doc_id)
 }
 
 /// [`render_area`] for an export of layers that sit among `page_layers` (the page's top-level
@@ -454,10 +496,10 @@ pub fn render_area_at(doc: &Document, ids: &[NodeId], b: Rect, scale: f64, time:
 /// them on that page, clipped to the area (#2213). Only `ids` are drawn; the layers above stay
 /// out. Without such an effect it is [`render_area`].
 pub fn render_area_over(doc: &Document, ids: &[NodeId], page_layers: &[NodeId], b: Rect, scale: f64) -> Option<Pixmap> {
-    area_at(doc, ids, Some(page_layers), b, scale, 0.0)
+    area_at(doc, ids, Some(page_layers), b, scale, 0.0, 0)
 }
 
-fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Rect, scale: f64, time: f64) -> Option<Pixmap> {
+fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Rect, scale: f64, time: f64, doc_id: u64) -> Option<Pixmap> {
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(64.0) } else { 1.0 };
     let w = (b.width() * scale - 1e-6).ceil().max(1.0);
     let h = (b.height() * scale - 1e-6).ceil().max(1.0);
@@ -490,7 +532,7 @@ fn area_at(doc: &Document, ids: &[NodeId], page_layers: Option<&[NodeId]>, b: Re
         _ => None,
     };
     let under = beneath.as_ref().map(|(back, m)| backdrop::Under::new(back, (*m, *m), None));
-    nodes_into(doc, ids, &view, &mut pix, time, under.as_ref());
+    nodes_into(doc, ids, &view, &mut pix, time, under.as_ref(), doc_id);
     Some(pix)
 }
 
@@ -697,6 +739,8 @@ mod jpeg_sampling_tests;
 #[cfg(test)]
 mod large_image_tests;
 #[cfg(test)]
+mod layers_tests;
+#[cfg(test)]
 mod lod_tests;
 #[cfg(test)]
 mod magnified_image_tests;
@@ -728,6 +772,8 @@ mod spread_tests;
 mod stroke_reach_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod video_ahead_tests;
 #[cfg(test)]
 mod width_tests;
 

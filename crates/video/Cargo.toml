@@ -26,7 +26,14 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 
+[features]
+# Decoding into textures of the GPU canvas's wgpu device (Windows, Direct3D 12): see
+# `system_windows/gpu.rs`. Only the GPU canvas turns it on.
+gpu = ["dep:wgpu"]
+
 [dependencies]
+# The GPU canvas's graphics library, for `gpu` (MIT OR Apache-2.0).
+wgpu = { workspace = true, optional = true }
 # MP4 boxes, read and written (MIT).
 mp4 = "0.14.0"
 bytes = "1"
@@ -40,7 +47,13 @@ openh264 = { version = "0.9.10", default-features = false, features = ["libloadi
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
@@ -56,3 +69,7 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "CMBase"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGGeometry"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+
+[dev-dependencies]
+# Waits for the GPU in the `gpu` tests (MIT OR Apache-2.0).
+pollster = "0.4"

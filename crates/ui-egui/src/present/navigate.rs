@@ -203,9 +203,22 @@ impl Presenter {
             "panRange": [self.pan_range.0, self.pan_range.1],
             "zoom": self.zoom,
             "flinging": self.fling.is_some(),
+            // How long the last display frame's drawing took, and whether the GPU canvas drew it.
+            "renderMs": self.render_ms,
+            "gpu": self.gpu_state(),
             "gamepad": self.uses_pads,
             "linkNotice": self.link_notice.as_ref().map(|(url, ..)| url),
         })
+    }
+
+    /// The GPU canvas for `ui.inspect`: off, on (`refused` says why the last frame went to the
+    /// CPU, when it did).
+    fn gpu_state(&self) -> Value {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.gpu.is_some() {
+            return json!({"on": true, "refused": figcraft_gpu::canvas::last_refusal()});
+        }
+        json!({"on": false})
     }
 
     pub(super) fn snapshot(&self) -> Option<Snapshot> {

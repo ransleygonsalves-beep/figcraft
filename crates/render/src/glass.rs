@@ -959,7 +959,7 @@ impl Geometry {
 /// `fills`: the layer's fills drawn at full strength in its pixels, which tint the bent backdrop at
 /// [`TINT`] under the light (see [`tints`]).
 pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>, fills: Option<&Pixmap>) -> Option<Pixmap> {
-    let EffectFrame { shape, back, pad, size: (w, h), xf, scale } = frame;
+    let EffectFrame { shape, back, pad, size: (w, h), xf, scale, accelerate } = frame;
     let fills = fills.filter(|f| f.width() == w && f.height() == h).map(|f| f.data());
     let g = g.sanitized();
     let depth = (g.depth * scale).clamp(1.0, 1024.0);
@@ -987,7 +987,7 @@ pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>, fills
         }
     };
     let mut frosted = back.clone();
-    fx::blur(&mut frosted, g.frost / 2.0 * scale);
+    fx::blur(&mut frosted, g.frost / 2.0 * scale, accelerate);
     let ang = g.light_angle.to_radians();
     let light = (ang.sin() as f32, -ang.cos() as f32);
     // The centre of the layer's bounds in its own frame (see `own_frame`), which `splay` bends away
@@ -1046,6 +1046,67 @@ pub fn glass(g: &Glass, frame: EffectFrame<'_>, rect: Option<RoundedRect>, fills
         }
     }
     Some(out)
+}
+
+/// The shape-only part of a glass layer the GPU canvas (`figcraft-gpu`) would draw from a backdrop
+/// texture. The CPU glass above works its fields out in closed form for rounded rectangles and
+/// from coverage otherwise; the GPU shaders still follow the earlier coverage-only fields, so the
+/// GPU canvas leaves every glass layer to the CPU renderer ([`pane`] gives none) rather than
+/// drawing it differently.
+pub struct GlassPane {
+    alpha: Vec<u8>,
+    dist: Vec<f32>,
+    normals: Vec<(f32, f32)>,
+    cw: usize,
+    ch: usize,
+    id: u64,
+    pub m: u32,
+    pub w: u32,
+    pub h: u32,
+    pub pad: u32,
+    pub depth: f32,
+    pub bend_max: f32,
+    pub fringe: f32,
+    pub power: f32,
+    pub band: f32,
+    pub reach: f32,
+    pub floor: f32,
+    pub fall: f32,
+    pub intensity: f32,
+    pub light: (f32, f32),
+    /// The deviation the backdrop is blurred by before the pane refracts it (pixels).
+    pub frost_sigma: f64,
+}
+
+impl GlassPane {
+    /// The coverage's alpha, `cw` × `ch`.
+    pub fn alpha(&self) -> &[u8] {
+        &self.alpha
+    }
+    /// The distance to the outline, inside it (pixels).
+    pub fn dist(&self) -> &[f32] {
+        &self.dist
+    }
+    /// The inward normals, smoothed from the distance field.
+    pub fn normals(&self) -> &[(f32, f32)] {
+        &self.normals
+    }
+    pub fn cw(&self) -> usize {
+        self.cw
+    }
+    pub fn ch(&self) -> usize {
+        self.ch
+    }
+    /// Which geometry this is (an accelerator keeps it as textures).
+    pub fn geometry_id(&self) -> u64 {
+        self.id
+    }
+}
+
+/// The GPU canvas's pane for a glass layer: none, so the frame goes to the CPU renderer (see
+/// [`GlassPane`]).
+pub fn pane(_g: &Glass, _shape: &Outline, _w: u32, _h: u32, _xf: Affine, _scale: f64) -> Option<GlassPane> {
+    None
 }
 
 #[cfg(test)]

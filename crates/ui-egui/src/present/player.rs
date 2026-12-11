@@ -90,7 +90,8 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
         }
         painter.rect_filled(l.screen, CornerRadius::ZERO, bg);
     }
-    draw(p, &painter, &ctx, &l, now);
+    // Playback: videos draw the frames decoded ahead, never waiting for the decoder.
+    figcraft_render::video::live(|| draw(p, &painter, &ctx, &l, now));
     if p.view.inspect && !chrome.pane {
         inspect_hover(p, &painter, &ctx, &l, area);
     }

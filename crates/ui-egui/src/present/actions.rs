@@ -258,7 +258,7 @@ impl Presenter {
     }
 
     /// Seconds into the frame's animated GIFs, and the frame of them showing (see [`Self::texture`]).
-    fn frame_clock(&self, ctx: &egui::Context, doc: &Document, id: NodeId, now: f64) -> (f64, Option<(u64, f64)>) {
+    pub(super) fn frame_clock(&self, ctx: &egui::Context, doc: &Document, id: NodeId, now: f64) -> (f64, Option<(u64, f64)>) {
         // Animated GIFs play from when the frame arrived: a new texture when one of them moves on,
         // and a wake-up for that moment (nothing else draws frames while it shows). egui wakes a
         // display frame before the time asked for, a little earlier still at times: ask that much
@@ -297,7 +297,7 @@ impl Presenter {
         if let Some((did, d)) = &mut self.detail
             && *did == id
             && covers(&d.bounds)
-            && (d.key == key || patch(d, key, doc, id, t))
+            && (d.key == key || patch(d, key, doc, id, t, Some(visible)))
         {
             return Some(d.clone());
         }
@@ -315,11 +315,22 @@ impl Presenter {
         Some(ft)
     }
 
-    pub(super) fn texture(&mut self, ctx: &egui::Context, doc: &Document, id: NodeId, px_scale: f64, now: f64) -> Option<FrameTex> {
+    /// Frame `id` as one texture at `px_scale` (capped), its videos and GIFs at `now`. Only the
+    /// moving layers inside `view` (page units; `None`: all of them) are drawn again when only
+    /// their frames changed: the rest of the texture keeps its pixels.
+    pub(super) fn texture(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        id: NodeId,
+        px_scale: f64,
+        now: f64,
+        view: Option<figcraft_geom::Rect>,
+    ) -> Option<FrameTex> {
         let (t, clock) = self.frame_clock(ctx, doc, id, now);
         let key = (self.rev, px_scale.to_bits(), clock.map_or(0, |c| c.0));
         if let Some(ft) = self.textures.get_mut(&id)
-            && (ft.key == key || patch(ft, key, doc, id, t))
+            && (ft.key == key || patch(ft, key, doc, id, t, view))
         {
             return Some(ft.clone());
         }
@@ -334,23 +345,33 @@ impl Presenter {
     }
 }
 
+/// The presenter's name in the renderer's cache of unchanged layers ([`figcraft_render::render_area_kept_at`]):
+/// its documents share their unchanged nodes, which is what the cache keys on.
+pub(super) const KEPT_LAYERS: u64 = u64::from_be_bytes(*b"presentr");
+
 /// Bring `ft` (frame `id` as its `src` showed it) up to `doc` at revision `key` by rendering again
-/// only the area that changed, into the same texture: a hover that swaps a button doesn't render
-/// the whole page again. False when that won't do (another scale or animation frame, or a change
-/// to all or most of the frame): then it is rendered whole.
-fn patch(ft: &mut FrameTex, key: (u64, u64, u64), doc: &Document, id: NodeId, t: f64) -> bool {
-    if (ft.key.1, ft.key.2) != (key.1, key.2) {
+/// only the areas that changed, into the same texture: a hover that swaps a button doesn't render
+/// the whole page again, and a video's next frame renders the video's area, not the page (a tall
+/// page took seconds a frame). The moving layers are drawn again where they are in `view` (page
+/// units; `None`: everywhere): one scrolled out of view keeps its last frame until it is back.
+/// False when that won't do (another scale, or a change to all or most of the frame): then it is
+/// rendered whole.
+fn patch(ft: &mut FrameTex, key: (u64, u64, u64), doc: &Document, id: NodeId, t: f64, view: Option<figcraft_geom::Rect>) -> bool {
+    if ft.key.1 != key.1 {
         return false;
     }
-    let area = match super::draw::change(&ft.src, doc, id) {
+    let mut areas: Vec<figcraft_geom::Rect> = match super::draw::change(&ft.src, doc, id) {
         super::draw::Change::Whole => return false,
-        super::draw::Change::Nothing => None,
-        super::draw::Change::Area(a) => Some(a.intersect(ft.bounds)),
+        super::draw::Change::Nothing => Vec::new(),
+        super::draw::Change::Area(a) => vec![a],
     };
-    if let Some(area) = area.filter(|a| a.width() > 0.0 && a.height() > 0.0)
-        && let Some((pos, snapped)) = snap(area, ft.bounds, ft.scale, ft.tex.size())
-    {
-        let Some(pix) = figcraft_render::render_area_at(doc, &[id], snapped, ft.scale, t) else { return false };
+    if ft.key.2 != key.2 {
+        let moving = figcraft_render::images::animated_areas(doc, id);
+        areas.extend(moving.into_iter().map(|a| view.map_or(a, |v| a.intersect(v))));
+    }
+    for area in areas.into_iter().map(|a| a.intersect(ft.bounds)).filter(|a| a.width() > 0.0 && a.height() > 0.0) {
+        let Some((pos, snapped)) = snap(area, ft.bounds, ft.scale, ft.tex.size()) else { continue };
+        let Some(pix) = figcraft_render::render_area_kept_at(doc, &[id], snapped, ft.scale, t, KEPT_LAYERS) else { return false };
         let img = crate::render_worker::screen_image(&pix, doc.color_profile);
         let w = ((snapped.x1 - snapped.x0) * ft.scale).round() as usize;
         let h = ((snapped.y1 - snapped.y0) * ft.scale).round() as usize;

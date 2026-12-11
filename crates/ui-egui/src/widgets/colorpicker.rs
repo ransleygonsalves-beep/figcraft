@@ -559,8 +559,12 @@ fn alpha_slider(ui: &mut Ui, rect: Rect, color: Color) -> Option<(f32, bool)> {
     slider_knob(ui, rect, color.a, Id::unique("cp_alpha"))
 }
 
-/// The image files the picker offers.
-const IMAGE_FILES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "tif", "tiff"];
+/// What a paint's Upload from computer offers: pictures, and on the desktop videos too (an image
+/// paint plays an MP4; the browser build doesn't play videos yet).
+#[cfg(not(target_arch = "wasm32"))]
+const PAINT_FILES: [&str; 10] = ["png", "jpg", "jpeg", "webp", "gif", "tif", "tiff", "mp4", "mov", "m4v"];
+#[cfg(target_arch = "wasm32")]
+const PAINT_FILES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "tif", "tiff"];
 
 fn image_pending_id() -> Id {
     Id::unique("cp_image_pending")
@@ -625,10 +629,11 @@ fn picked_bytes(file: &serde_json::Value) -> Option<Vec<u8>> {
     }
 }
 
-/// Ask for an image file for `target`: layers' paints keep their fill mode, crop and position.
+/// Ask for an image (or, on the desktop, a video) for `target`: layers' paints keep their fill
+/// mode, crop and position.
 fn upload_image(app: &mut FigApp, target: &PickerTarget) {
     let target = target.clone();
-    app.pick_file(tr("Choose image"), &IMAGE_FILES, true, move |app, file| {
+    app.pick_file(tr("Choose image"), &PAINT_FILES, true, move |app, file| {
         if let PickerTarget::Paint { fills, index, ids } = &target
             && !region_backed(app, &target)
         {

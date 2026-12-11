@@ -44,6 +44,8 @@ mod actions;
 mod chrome;
 mod device;
 mod draw;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod gpu;
 mod input;
 mod layout;
 mod navigate;
@@ -367,6 +369,9 @@ pub struct Presenter {
     pads_held: u32,
     /// Clicks on widgets' clickable parts (widget, target), for [`Presenter::click_widgets`].
     widget_clicks: Vec<(NodeId, String)>,
+    /// The GPU canvas, when the full-window presenter draws its frames there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) gpu: Option<gpu::Out>,
 }
 
 impl Presenter {
@@ -381,6 +386,8 @@ impl Presenter {
             history: Vec::new(),
             overlays: Vec::new(),
             closing: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            gpu: None,
             scroll: HashMap::new(),
             render_ms: 0.0,
             start,
