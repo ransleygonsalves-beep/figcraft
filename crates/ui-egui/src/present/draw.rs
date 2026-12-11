@@ -25,8 +25,13 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
     let on_gpu = super::gpu::draw(p, painter, ctx, l, now);
     #[cfg(target_arch = "wasm32")]
     let on_gpu = false;
+    // The browser has no GPU canvas.
+    #[cfg(not(target_arch = "wasm32"))]
+    let gpu_on = p.gpu.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let gpu_on = false;
     // A transition starting from a frame the GPU drew has no CPU picture of it yet: one, once.
-    if p.gpu.is_some()
+    if gpu_on
         && let Some(a) = &p.anim
         && a.from_tex.is_none()
         && !matches!(a.transition, Transition::SmartAnimate)
