@@ -344,6 +344,9 @@ fn main() -> eframe::Result {
             }))
         }),
     );
+    // Everything is saved by now (`on_exit`): free the app while the graphics library can still
+    // free its buffers (see `windows::uninstall`).
+    drop(figcraft_ui_egui::windows::uninstall());
     let frames = window.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map_or(0, egui::Context::cumulative_frame_nr);
     // Start again on other graphics, or say why instead of quitting silently: release builds on
     // Windows have no console.

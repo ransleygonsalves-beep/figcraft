@@ -118,6 +118,14 @@ pub fn install(app: FigApp) {
     APP.with(|a| *a.borrow_mut() = Some(app));
 }
 
+/// Take the app back out (`None` if it isn't installed or is busy). The desktop app drops it once
+/// its event loop has returned: left in the thread-local it would be dropped as the process ends,
+/// after the graphics library's own thread-locals are gone, and freeing its GPU buffers then
+/// panics.
+pub fn uninstall() -> Option<FigApp> {
+    APP.with(|a| a.try_borrow_mut().ok()?.take())
+}
+
 /// Run `f` on the installed app (`None` before [`install`]).
 pub fn with_app<R>(f: impl FnOnce(&mut FigApp) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
