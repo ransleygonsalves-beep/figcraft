@@ -23,8 +23,21 @@ pub enum TitleBar {
     Inset,
 }
 
-/// A file being encoded for auto-save: its snapshot and, once done, its bytes.
-pub type AutoSaveEncoding = std::thread::JoinHandle<(figcraft_engine::cmd::file::FileSnapshot, figcraft_engine::Result<Vec<u8>>)>;
+/// A file being saved on a thread of its own (by auto-save, or Save in the desktop app), so a
+/// large one doesn't hold up the window; written in place on the window's thread once done.
+pub struct Saving {
+    /// The tab whose file it is.
+    pub uid: u64,
+    /// The file's name, for the progress note.
+    pub name: String,
+    /// Asked for with Save, which says when it's done; auto-save speaks only when it fails.
+    pub asked: bool,
+    /// Save was asked again while this ran: once done, the edits made since are saved too.
+    pub again: bool,
+    pub progress: std::sync::Arc<figcraft_engine::cmd::file::SaveProgress>,
+    /// The snapshot and, once done, the file staged next to its own.
+    pub job: std::thread::JoinHandle<(figcraft_engine::cmd::file::FileSnapshot, figcraft_engine::Result<figcraft_format::StagedFile>)>,
+}
 
 /// The side panels' widths: the least and most a drag of their edge gives, what a double-click on
 /// the edge puts back, and how much of the window they leave the canvas. The limits are Figma's,

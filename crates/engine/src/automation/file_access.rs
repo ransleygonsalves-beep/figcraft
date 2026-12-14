@@ -485,6 +485,20 @@ fn size(bytes: u64) -> String {
 pub fn read_capped(path: impl AsRef<Path>, max: u64) -> Result<Vec<u8>> {
     use std::io::Read as _;
     let path = path.as_ref();
+    let (f, len) = open_capped(path, max)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    f.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(io(path))?;
+    // It grew after it was looked at.
+    if bytes.len() as u64 > max {
+        return Err(EngineError::Other(format!("{}: grew past the {} allowed here while it was read", path.display(), size(max))));
+    }
+    Ok(bytes)
+}
+
+/// Regular file `path` opened for reading, with its size: refused, before anything is read, when
+/// it is a folder, a device or a pipe, or larger than `max`.
+pub fn open_capped(path: impl AsRef<Path>, max: u64) -> Result<(std::fs::File, u64)> {
+    let path = path.as_ref();
     let p = allow(path, Access::Read)?;
     let refuse = |why: String| EngineError::Other(format!("{}: {why}", path.display()));
     // Looked at before opening: opening a pipe waits for whoever writes it.
@@ -507,13 +521,7 @@ pub fn read_capped(path: impl AsRef<Path>, max: u64) -> Result<Vec<u8>> {
     if meta.len() > max {
         return Err(refuse(format!("is {}, more than the {} allowed here", size(meta.len()), size(max))));
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    f.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(io(path))?;
-    // It grew after it was looked at.
-    if bytes.len() as u64 > max {
-        return Err(refuse(format!("grew past the {} allowed here while it was read", size(max))));
-    }
-    Ok(bytes)
+    Ok((f, meta.len()))
 }
 
 /// File `path` opened for reading.
@@ -566,6 +574,20 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(target_arch = "wasm32")]
 fn write_atomic(_: &Path, _: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file system in the browser"))
+}
+
+/// Write the file for `path` with `write` into a staging file next to it (see
+/// [`figcraft_format::stage_file`]); [`StagedFile::commit`](figcraft_format::StagedFile::commit)
+/// puts it in place. Lets a large file be written as it is encoded, on any thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stage(path: impl AsRef<Path>, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<figcraft_format::StagedFile> {
+    let path = path.as_ref();
+    figcraft_format::stage_file(&allow(path, Access::Write)?, write).map_err(io(path))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn stage(path: impl AsRef<Path>, _: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<figcraft_format::StagedFile> {
+    Err(EngineError::Other(format!("{}: no file system in the browser", path.as_ref().display())))
 }
 
 /// Remove the file `path`.

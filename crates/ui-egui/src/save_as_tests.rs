@@ -238,6 +238,8 @@ fn save_with_a_native_path_keeps_using_it_without_a_dialog() {
     app.run("shape.rectangle", json!({"width": 10, "height": 20})).unwrap();
     assert!(app.session.ds().unwrap().is_dirty());
     app.save();
+    // The file is written on a thread of its own (with a progress note), then put in place.
+    app.finish_saves();
     assert!(picks.lock().unwrap().is_empty());
     assert_eq!(app.session.ds().unwrap().path.as_deref(), path.to_str());
     assert!(!app.session.ds().unwrap().is_dirty());
@@ -318,4 +320,26 @@ fn save_as_with_no_document_never_opens_a_dialog() {
     app.poll_dialog(&egui::Context::default());
     assert!(picks.lock().unwrap().is_empty());
     assert!(app.ui.toast.is_none());
+}
+
+#[test]
+fn save_runs_on_its_own_thread_and_a_second_save_meanwhile_takes_the_later_edits() {
+    let temp = Temp::new();
+    let (mut app, _) = app(None);
+    let path = temp.path("background.figcraft");
+    app.run("file.saveAs", json!({"path": path})).unwrap();
+    app.run("shape.rectangle", json!({"width": 10, "height": 20})).unwrap();
+    app.save();
+    assert_eq!(app.ui.saving.len(), 1, "the file is being written on a thread of its own");
+    // An edit and another Save while it's written: both saves together leave nothing unsaved.
+    app.run("shape.rectangle", json!({"x": 40, "width": 10, "height": 20})).unwrap();
+    app.save();
+    assert_eq!(app.ui.saving.len(), 1, "the second Save waits for the first");
+    app.finish_saves();
+    assert!(!app.session.ds().unwrap().is_dirty(), "the edit made while saving is saved too");
+    assert_eq!(toast(&app), "Saved");
+    let mut t = figcraft_engine::Session::empty();
+    t.execute("file.open", &json!({"path": path})).unwrap();
+    let ds = t.ds().unwrap();
+    assert!(ds.doc.page_content_bounds(ds.page).unwrap().x1 >= 50.0, "the later rectangle is in the file");
 }
