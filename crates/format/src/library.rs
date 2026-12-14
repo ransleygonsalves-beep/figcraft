@@ -104,7 +104,11 @@ fn from_native_manifest(m: native::Manifest) -> LibraryManifest {
 }
 
 /// Write the published library's entries. `written` are the images already in `images/`.
-pub(crate) fn write(z: &mut craft_figcraft_format::ArchiveWriter, lib: &PublishedLibrary, written: &BTreeSet<&String>) -> Result<(), FormatError> {
+pub(crate) fn write<W: std::io::Write + Seek>(
+    z: &mut craft_figcraft_format::ArchiveWriter<W>,
+    lib: &PublishedLibrary,
+    written: &BTreeSet<&String>,
+) -> Result<(), FormatError> {
     let already_written = written.iter().map(|hash| (*hash).clone()).collect();
     let images = lib.doc.images.iter().map(|(hash, image)| (hash.as_str(), image.bytes.as_slice()));
     native::write_members(

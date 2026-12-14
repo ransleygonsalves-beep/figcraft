@@ -69,8 +69,8 @@ fn auto_save_leaves_changes_made_on_disk_alone() {
     let path = temp_file("auto");
     let mut app = app_and_cli(&path);
     let snapshot = FileSnapshot::of(app.ds().unwrap());
-    let bytes = snapshot.encode().unwrap();
-    assert!(snapshot.save(&mut app, &bytes).is_err());
+    let staged = snapshot.stage(&crate::cmd::file::SaveProgress::default()).unwrap();
+    assert!(snapshot.save(&mut app, staged).is_err());
     assert_eq!(page_on_disk(&path), "CLI VENCEU");
     let _ = std::fs::remove_file(&path);
 }

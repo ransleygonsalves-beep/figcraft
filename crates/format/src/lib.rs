@@ -33,6 +33,7 @@ mod density;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use figcraft_doc::{Document, ImageData};
 use serde::{Deserialize, Serialize, Serializer};
@@ -432,13 +433,16 @@ pub(crate) fn json_options() -> zip::write::SimpleFileOptions {
 }
 
 /// Add one member to the native archive.
-pub(crate) fn put(
-    z: &mut craft_figcraft_format::ArchiveWriter,
+pub(crate) fn put<W: Write + Seek>(
+    z: &mut craft_figcraft_format::ArchiveWriter<W>,
     name: &str,
     compression: craft_figcraft_format::Compression,
     bytes: &[u8],
+    progress: &AtomicU64,
 ) -> Result<(), FormatError> {
-    z.add(name, bytes, compression).map_err(io_err)
+    z.add(name, bytes, compression).map_err(io_err)?;
+    progress.fetch_add(bytes.len() as u64, Relaxed);
+    Ok(())
 }
 
 /// `files` (name, bytes; a `/` in a name makes a folder) as one zip archive: several exports
@@ -453,8 +457,56 @@ pub fn zip_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Re
 }
 
 /// Add `doc` as a `document.json`-style member, serialized straight into the compressor.
-fn put_json(z: &mut craft_figcraft_format::ArchiveWriter, name: &str, doc: &Document) -> Result<(), FormatError> {
-    z.add_document_json(name, &FiniteValue(doc), &native_image_index(doc)).map_err(io_err)
+fn put_json<W: Write + Seek>(
+    z: &mut craft_figcraft_format::ArchiveWriter<W>,
+    name: &str,
+    doc: &Document,
+    progress: &AtomicU64,
+) -> Result<(), FormatError> {
+    z.add_with(name, craft_figcraft_format::Compression::Level(3), |w| {
+        let mut out = Counted { out: w, unreported: 0, progress };
+        craft_figcraft_format::write_document_json(&FiniteValue(doc), &native_image_index(doc), &mut out).map_err(std::io::Error::other)
+    })
+    .map_err(io_err)
+}
+
+/// A writer that adds what passes through it to `progress`, a megabyte or so at a time (a
+/// serializer writes a token at a time, too often to count each).
+struct Counted<'a, W: Write + ?Sized> {
+    out: &'a mut W,
+    unreported: u64,
+    progress: &'a AtomicU64,
+}
+
+impl<W: Write + ?Sized> Write for Counted<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.unreported += n as u64;
+        if self.unreported >= 1 << 20 {
+            self.progress.fetch_add(std::mem::take(&mut self.unreported), Relaxed);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl<W: Write + ?Sized> Drop for Counted<'_, W> {
+    fn drop(&mut self) {
+        self.progress.fetch_add(self.unreported, Relaxed);
+    }
+}
+
+/// About how many bytes saving the `.figcraft` archive in `reader` again hands the archive
+/// writer: what its members unpack to, read from its directory alone. Lets a save say how far it
+/// has got ([`save_with_history_to`]'s `progress` counts the same bytes). `None` when it isn't a
+/// readable archive.
+pub fn unpacked_size<R: Read + Seek>(reader: R) -> Option<u64> {
+    let mut archive = craft_figcraft_format::SeekArchive::open(reader, u64::MAX).ok()?;
+    let names = archive.names();
+    Some(names.iter().filter_map(|name| archive.declared_size(name)).sum())
 }
 
 /// Write a `.figcraft` archive to bytes.
@@ -475,21 +527,52 @@ pub fn save_bytes_with_history(
     branches: &[Branch],
 ) -> Result<Vec<u8>, FormatError> {
     let mut z = craft_figcraft_format::ArchiveWriter::new();
+    put_history(&mut z, doc, thumbnail_png, versions, branches, &AtomicU64::new(0))?;
+    z.finish().map_err(io_err)
+}
+
+/// [`save_bytes_with_history`] written straight to `destination` as it is encoded, so a large
+/// file is never held in memory a second time. Returns the destination. `progress` grows by the
+/// bytes handed to the archive (before compression) as they are: about [`unpacked_size`] of the
+/// file once done.
+pub fn save_with_history_to<W: Write + Seek>(
+    destination: W,
+    doc: &Document,
+    thumbnail_png: Option<&[u8]>,
+    versions: &[Version],
+    branches: &[Branch],
+    progress: &AtomicU64,
+) -> Result<W, FormatError> {
+    let mut z = craft_figcraft_format::ArchiveWriter::to_writer(destination);
+    put_history(&mut z, doc, thumbnail_png, versions, branches, progress)?;
+    z.finish_into().map_err(io_err)
+}
+
+/// The members of a `.figcraft` archive: document, images, thumbnail, versions, branches, library.
+fn put_history<W: Write + Seek>(
+    z: &mut craft_figcraft_format::ArchiveWriter<W>,
+    doc: &Document,
+    thumbnail_png: Option<&[u8]>,
+    versions: &[Version],
+    branches: &[Branch],
+    progress: &AtomicU64,
+) -> Result<(), FormatError> {
+    let z = &mut *z;
     let stored = craft_figcraft_format::Compression::Stored;
-    put_json(&mut z, "document.json", doc)?;
+    put_json(z, "document.json", doc, progress)?;
     // Every image once, whether the document, a version or a branch uses it.
     let mut written = BTreeSet::new();
     let branch_images = branches.iter().flat_map(|b| [&b.base.images, &b.head.images].into_iter().chain(b.versions.iter().map(Version::images)));
     for (hash, img) in std::iter::once(&doc.images).chain(versions.iter().map(Version::images)).chain(branch_images).flatten() {
         // A picture still on its way from a team server (a stub) isn't written: it stays there.
         if !img.is_stub() && written.insert(hash) {
-            put(&mut z, &format!("images/{hash}"), stored, img.bytes.as_slice())?;
+            put(z, &format!("images/{hash}"), stored, img.bytes.as_slice(), progress)?;
         }
     }
     if let Some(t) = thumbnail_png {
-        put(&mut z, "thumbnail.png", stored, t)?;
+        put(z, "thumbnail.png", stored, t, progress)?;
     }
-    put_versions(&mut z, "versions", versions)?;
+    put_versions(z, "versions", versions, progress)?;
     if !branches.is_empty() {
         let mut ids = BTreeSet::new();
         let mut index = Vec::with_capacity(branches.len());
@@ -497,9 +580,9 @@ pub fn save_bytes_with_history(
             if !is_valid_version_id(&b.id) || !ids.insert(b.id.as_str()) {
                 return Err(FormatError::Io(format!("invalid or duplicate branch id `{}`", b.id)));
             }
-            put_json(&mut z, &format!("branches/{}/base.json", b.id), &b.base)?;
-            put_json(&mut z, &format!("branches/{}/head.json", b.id), &b.head)?;
-            put_versions(&mut z, &format!("branches/{}/versions", b.id), &b.versions)?;
+            put_json(z, &format!("branches/{}/base.json", b.id), &b.base, progress)?;
+            put_json(z, &format!("branches/{}/head.json", b.id), &b.head, progress)?;
+            put_versions(z, &format!("branches/{}/versions", b.id), &b.versions, progress)?;
             let images = |d: &Document| d.images.keys().cloned().collect::<Vec<String>>();
             index.push(NativeBranchEntry {
                 id: b.id.clone(),
@@ -516,21 +599,27 @@ pub fn save_bytes_with_history(
             });
         }
         put(
-            &mut z,
+            z,
             BRANCH_INDEX,
             craft_figcraft_format::Compression::Level(3),
             &craft_figcraft_format::write_branch_index(&NativeBranchIndex { branches: index }).map_err(io_err)?,
+            progress,
         )?;
     }
     if let Some(lib) = &doc.published {
-        library::write(&mut z, lib, &written)?;
+        library::write(z, lib, &written)?;
     }
-    z.finish().map_err(io_err)
+    Ok(())
 }
 
 /// Write version history `versions` (oldest first) under `dir`: `<dir>/index.json` and one
 /// `<dir>/<id>.json` snapshot per version. Nothing when there are none.
-fn put_versions(z: &mut craft_figcraft_format::ArchiveWriter, dir: &str, versions: &[Version]) -> Result<(), FormatError> {
+fn put_versions<W: Write + Seek>(
+    z: &mut craft_figcraft_format::ArchiveWriter<W>,
+    dir: &str,
+    versions: &[Version],
+    progress: &AtomicU64,
+) -> Result<(), FormatError> {
     if versions.is_empty() {
         return Ok(());
     }
@@ -542,8 +631,8 @@ fn put_versions(z: &mut craft_figcraft_format::ArchiveWriter, dir: &str, version
         }
         let name = format!("{dir}/{}.json", v.id);
         match &v.snapshot {
-            Snapshot::Doc(d) => put_json(z, &name, d)?,
-            Snapshot::Stored { json, .. } => put(z, &name, craft_figcraft_format::Compression::Level(3), json)?,
+            Snapshot::Doc(d) => put_json(z, &name, d, progress)?,
+            Snapshot::Stored { json, .. } => put(z, &name, craft_figcraft_format::Compression::Level(3), json, progress)?,
         }
         index.push(NativeVersionEntry {
             id: v.id.clone(),
@@ -559,6 +648,7 @@ fn put_versions(z: &mut craft_figcraft_format::ArchiveWriter, dir: &str, version
         &format!("{dir}/index.json"),
         craft_figcraft_format::Compression::Level(3),
         &craft_figcraft_format::write_version_index(&NativeVersionIndex { versions: index }).map_err(io_err)?,
+        progress,
     )?;
     Ok(())
 }
@@ -860,24 +950,82 @@ fn read_branches(
     out
 }
 
-/// Save atomically: write a staging file next to `path`, then rename over it.
+/// Save atomically: write a staging file next to `path` as the archive is encoded, then rename
+/// over it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(doc: &Document, path: &std::path::Path, thumbnail_png: Option<&[u8]>) -> Result<(), FormatError> {
-    let bytes = save_bytes(doc, thumbnail_png)?;
-    write_file_atomic(path, &bytes).map_err(|e| FormatError::Io(format!("{}: {e}", path.display())))
+    let at = |e: &dyn std::fmt::Display| FormatError::Io(format!("{}: {e}", path.display()));
+    let staged = stage_file(path, |file| {
+        let out = std::io::BufWriter::new(file);
+        save_with_history_to(out, doc, thumbnail_png, &[], &[], &AtomicU64::new(0)).map_err(std::io::Error::other)?.flush()
+    })
+    .map_err(|e| at(&e))?;
+    staged.commit().map_err(|e| at(&e))
 }
 
-/// Write `bytes` to `path` through a staging file and one atomic rename, so a reader of `path`
-/// sees either the previous file or the complete new one, never a partial write. The staging file
-/// is a uniquely named sibling (`<path>.tmp-figcraft-<process id>-<counter>`) created exclusively
-/// (`create_new`) and written through its own handle: a file or symlink that already exists at a
-/// staging name is never truncated or followed, and separate writers (also of separate processes)
-/// never share a staging file. On failure only the staging file this call created is removed, and
-/// `path` is replaced only on success. The rename replaces an existing destination on every
-/// platform (`std::fs::rename` uses `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING` on Windows).
-/// (No `sync_all` yet: nothing around here promises durability across a power cut.)
+/// Write `bytes` to `path` through a staging file and one atomic rename (see [`stage_file`]), so
+/// a reader of `path` sees either the previous file or the complete new one, never a partial write.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_file(path, |file| file.write_all(bytes))?.commit()
+}
+
+/// A file written in full next to its destination but not yet in its place:
+/// [`commit`](Self::commit) renames it over the destination; dropped uncommitted, it is removed.
+/// Writing one can happen on another thread, and the decision to put it in place later.
+#[derive(Debug)]
+pub struct StagedFile {
+    /// `None` once committed.
+    staging: Option<std::path::PathBuf>,
+    path: std::path::PathBuf,
+    len: u64,
+}
+
+impl StagedFile {
+    /// The size of the written file in bytes.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the written file is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The file it replaces.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Put the file in place of its destination with one atomic rename, which replaces an existing
+    /// destination on every platform (`std::fs::rename` uses `MoveFileEx` with
+    /// `MOVEFILE_REPLACE_EXISTING` on Windows). On failure the staging file is removed.
+    pub fn commit(mut self) -> std::io::Result<()> {
+        let Some(staging) = self.staging.take() else { return Ok(()) };
+        std::fs::rename(&staging, &self.path).inspect_err(|_| {
+            // Leave nothing behind when the file can't take its place.
+            let _ = std::fs::remove_file(&staging);
+        })
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(staging) = self.staging.take() {
+            let _ = std::fs::remove_file(staging);
+        }
+    }
+}
+
+/// Write the file for `path` with `write` into a staging file next to it, to be put in its place
+/// with [`StagedFile::commit`]. The staging file is a uniquely named sibling
+/// (`<path>.tmp-figcraft-<process id>-<counter>`) created exclusively (`create_new`) and written
+/// through its own handle: a file or symlink that already exists at a staging name is never
+/// truncated or followed, and separate writers (also of separate processes) never share a staging
+/// file. On failure only the staging file this call created is removed, and `path` is untouched.
+/// (No `sync_all` yet: nothing around here promises durability across a power cut.)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stage_file(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<StagedFile> {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     static STAGING: AtomicU64 = AtomicU64::new(0);
@@ -889,29 +1037,42 @@ pub fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Resul
         let tmp = std::path::PathBuf::from(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(mut file) => {
+                // From here on, dropping `staged` (an error below) removes the staging file.
+                let mut staged = StagedFile { staging: Some(tmp), path: path.to_path_buf(), len: 0 };
                 // The replacement keeps the destination's permissions from the start, so a private
                 // file's content is never readable under default ones (the open handle still writes).
                 if let Ok(old) = std::fs::metadata(path) {
                     let _ = file.set_permissions(old.permissions());
                 }
-                if let Err(e) = file.write_all(bytes) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                return match std::fs::rename(&tmp, path) {
-                    Ok(()) => Ok(()),
-                    // Leave nothing behind when the file can't take its place.
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp);
-                        Err(e)
-                    }
-                };
+                write(&mut file)?;
+                staged.len = file.metadata()?.len();
+                return Ok(staged);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free staging name next to the file"))
+}
+
+/// Read a native `.figcraft` archive straight from `reader` (`len` bytes), a member at a time, so a
+/// large file is never also held in memory whole: the same result as [`load_bytes_with_versions`].
+/// `None` (only the zip's directory read) when it isn't one: not a zip (bare JSON, say), or another
+/// format kept in a zip that [`load_bytes_with_versions`]'s callers try first (a `.fig`'s
+/// `canvas.fig`, a `.sketch`'s `document.json` with `meta.json`). The caller then reads it as bytes.
+pub fn load_native_archive<R: Read + Seek>(mut reader: R, len: u64) -> Option<Result<Loaded, FormatError>> {
+    let mut magic = [0u8; 2];
+    reader.read_exact(&mut magic).ok()?;
+    if &magic != b"PK" {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let mut archive = craft_figcraft_format::SeekArchive::open(reader, u64::MAX).ok()?;
+    let other = archive.contains("canvas.fig") || archive.contains("meta.json") || !archive.contains("document.json");
+    if other {
+        return None;
+    }
+    Some(load_archive(&mut archive, IMAGE_BUDGET, MAX_UNPACKED, len))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

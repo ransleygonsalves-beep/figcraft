@@ -73,11 +73,46 @@ pub fn load_bytes(bytes: &[u8], name_hint: &str) -> Result<(Document, Vec<String
 /// [`load`] with the version history, also telling whether the file was REST API file JSON. A REST
 /// import reads its variables from `variables`, else from a variables JSON next to the file.
 pub fn load_path(path: &str, variables: Option<&Value>) -> Result<(figcraft_format::Loaded, bool)> {
-    let bytes = read(path)?;
-    let sibling = if variables.is_none() { sibling_variables(path) } else { None };
-    let (mut loaded, rest) = load_with(&bytes, path, variables.or(sibling.as_ref()), &rest_images(path))?;
+    let (mut loaded, rest) = match load_native_file(path)? {
+        Some(loaded) => (with_component_cycles_broken(named(loaded, path)), false),
+        None => {
+            let bytes = read(path)?;
+            let sibling = if variables.is_none() { sibling_variables(path) } else { None };
+            load_with(&bytes, path, variables.or(sibling.as_ref()), &rest_images(path))?
+        }
+    };
     crate::library::resolve_links(&mut loaded.doc, path);
     Ok((loaded, rest))
+}
+
+/// A native `.figcraft` archive read straight from the file at `path`, a member at a time, so a
+/// large file isn't also held in memory whole (its images are). `None` when the file is something
+/// else (another format, bare JSON): [`load_with`] reads it from its bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_native_file(path: &str) -> Result<Option<figcraft_format::Loaded>> {
+    let (file, len) = crate::file_access::open_capped(path, MAX_DOCUMENT_FILE)?;
+    figcraft_format::load_native_archive(std::io::BufReader::new(file), len).transpose().map_err(|e| EngineError::Other(e.to_string()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_native_file(_: &str) -> Result<Option<figcraft_format::Loaded>> {
+    Ok(None)
+}
+
+/// A native file's document keeps its name, or takes the file's when it has an untouched default
+/// title (older files saved one even after the user chose a filename).
+fn named(mut loaded: figcraft_format::Loaded, name_hint: &str) -> figcraft_format::Loaded {
+    if loaded.doc.name.is_empty() || loaded.doc.name == "Untitled" {
+        loaded.doc.name = file_stem(name_hint);
+    }
+    loaded
+}
+
+/// Components containing each other's instances broken apart, with a note.
+fn with_component_cycles_broken(mut loaded: figcraft_format::Loaded) -> figcraft_format::Loaded {
+    let notes = crate::components::break_component_cycles(&mut loaded.doc);
+    loaded.issues.extend(notes);
+    loaded
 }
 
 /// Load from bytes. Returns the document with its notes (repairs of a native file, or import
@@ -90,10 +125,8 @@ pub(super) fn load_with(
     variables: Option<&Value>,
     images: figcraft_format::rest::ImageResolver,
 ) -> Result<(figcraft_format::Loaded, bool)> {
-    let (mut loaded, rest) = load_any(bytes, name_hint, variables, images)?;
-    let notes = crate::components::break_component_cycles(&mut loaded.doc);
-    loaded.issues.extend(notes);
-    Ok((loaded, rest))
+    let (loaded, rest) = load_any(bytes, name_hint, variables, images)?;
+    Ok((with_component_cycles_broken(loaded), rest))
 }
 
 fn load_any(
@@ -146,12 +179,8 @@ fn load_any(
                 installed_fonts_first();
                 return Ok((figcraft_format::Loaded { issues: warnings, ..doc.into() }, true));
             }
-            let mut loaded = figcraft_format::load_bytes_with_versions(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
-            // Older files saved an untouched default title even after the user chose a filename.
-            if loaded.doc.name.is_empty() || loaded.doc.name == "Untitled" {
-                loaded.doc.name = file_stem(name_hint);
-            }
-            Ok((loaded, false))
+            let loaded = figcraft_format::load_bytes_with_versions(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+            Ok((named(loaded, name_hint), false))
         }
     }
 }

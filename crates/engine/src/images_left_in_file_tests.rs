@@ -48,8 +48,8 @@ fn a_snapshot_encoded_in_the_background_does_not_save_over_it() {
     let before = std::fs::read(&path).unwrap();
     rect(&mut s, 20.0);
     let file = FileSnapshot::of(s.ds().unwrap());
-    let bytes = file.encode().unwrap();
-    assert!(file.save(&mut s, &bytes).is_err());
+    let staged = file.stage(&crate::cmd::file::SaveProgress::default()).unwrap();
+    assert!(file.save(&mut s, staged).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(s.ds().unwrap().is_dirty());
     let _ = std::fs::remove_dir_all(&dir);

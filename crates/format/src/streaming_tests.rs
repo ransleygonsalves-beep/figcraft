@@ -39,7 +39,15 @@ fn seekable_reader_matches_byte_reader_for_history_and_branch_archives() {
         head: Arc::new(head),
     };
 
-    let bytes = save_bytes_with_history(&document, None, &[version], &[branch]).unwrap();
+    let (versions, branches) = ([version], [branch]);
+    let bytes = save_bytes_with_history(&document, None, &versions, &branches).unwrap();
+    // Saving writes the archive straight to the file as it is encoded: the same file.
+    let progress = std::sync::atomic::AtomicU64::new(0);
+    let streamed = save_with_history_to(std::io::Cursor::new(Vec::new()), &document, None, &versions, &branches, &progress).unwrap().into_inner();
+    assert!(streamed == bytes, "an archive written to a destination matches the one built in memory");
+    // The progress of the save ends where the estimate from the saved file's directory says.
+    let expected = unpacked_size(std::io::Cursor::new(&streamed)).unwrap();
+    assert_eq!(progress.into_inner(), expected, "a save counts the bytes the estimate counts");
     let from_bytes = load_bytes_with_versions(&bytes).unwrap();
     assert_eq!(from_bytes.versions.len(), 1);
     assert_eq!(from_bytes.branches.len(), 1);
@@ -50,7 +58,22 @@ fn seekable_reader_matches_byte_reader_for_history_and_branch_archives() {
     std::fs::write(&path, &bytes).unwrap();
     let from_file = load_file(&path).unwrap();
     let _ = std::fs::remove_file(&path);
-    assert_eq!(from_file, (from_bytes.doc, from_bytes.issues));
+    // Opening reads the archive from the file, a member at a time: the same file as from bytes.
+    let streamed = load_native_archive(std::io::Cursor::new(&bytes), bytes.len() as u64).unwrap().unwrap();
+    assert_eq!(from_file, (from_bytes.doc.clone(), from_bytes.issues.clone()));
+    assert_eq!(streamed.doc, from_bytes.doc);
+    assert_eq!(streamed.issues, from_bytes.issues);
+    assert_eq!(streamed.images_past_budget, from_bytes.images_past_budget);
+    let ids = |l: &Loaded| (l.versions.iter().map(|v| v.id.clone()).collect::<Vec<_>>(), l.branches.iter().map(|b| b.id.clone()).collect::<Vec<_>>());
+    assert_eq!(ids(&streamed), ids(&from_bytes), "the history and branches come along");
+}
+
+#[test]
+fn other_formats_in_a_zip_are_left_to_the_byte_readers() {
+    let zip = |names: &[&str]| zip_files(names.iter().map(|n| (*n, b"{}".as_slice()))).unwrap();
+    for other in [zip(&["canvas.fig"]), zip(&["document.json", "meta.json"]), zip(&["images/x"]), b"{\"format\":\"figcraft\"}".to_vec()] {
+        assert!(load_native_archive(std::io::Cursor::new(&other), other.len() as u64).is_none());
+    }
 }
 
 #[test]

@@ -63,7 +63,9 @@ impl FigApp {
             .get(tab)
             .and_then(|d| d.path.as_deref())
             .is_some_and(|path| !Path::new(path).extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("fig")));
-        if native_path {
+        if native_path && !cfg!(target_arch = "wasm32") {
+            self.save_in_background();
+        } else if native_path {
             if self.run("file.save", json!({})).is_some() {
                 self.toast(i18n::tr("Saved"));
             }
@@ -73,6 +75,41 @@ impl FigApp {
         } else {
             self.save_as_dialog();
         }
+    }
+
+    /// Save the file of the active tab (the main file for a branch tab) on a thread of its own,
+    /// with a progress note over the canvas, so a large file doesn't freeze the window. Asked
+    /// again while that file is being saved, it saves again once that's done (with the edits since).
+    fn save_in_background(&mut self) {
+        let Some(uid) = self.session.docs.get(figcraft_engine::branches::file_tab(&self.session)).map(|d| d.uid) else { return };
+        if let Some(running) = self.ui.saving.iter_mut().find(|s| s.uid == uid) {
+            running.asked = true;
+            running.again = true;
+            return;
+        }
+        match figcraft_engine::cmd::file::snapshot_to_save(&self.session) {
+            Ok(file) => {
+                if let Err(e) = self.start_saving(uid, file, true) {
+                    self.show_error(e.to_string());
+                }
+            }
+            Err(e) => self.failed("file.save", &e),
+        }
+    }
+
+    /// Start writing `file` (tab `uid`'s) on a thread of its own; [`saves_done`](Self::saves_done)
+    /// puts it in place. `asked`: with Save, not by auto-save.
+    fn start_saving(&mut self, uid: u64, file: figcraft_engine::cmd::file::FileSnapshot, asked: bool) -> std::io::Result<()> {
+        let progress = Arc::new(figcraft_engine::cmd::file::SaveProgress::default());
+        let name = file.name();
+        let shared = progress.clone();
+        let write = move || {
+            let staged = file.stage(&shared);
+            (file, staged)
+        };
+        let job = std::thread::Builder::new().name("figcraft-save".into()).stack_size(figcraft_render::RENDER_STACK).spawn(write)?;
+        self.ui.saving.push(crate::state::Saving { uid, name, asked, again: false, progress, job });
+        Ok(())
     }
 
     pub fn open_dialog(&mut self) {
@@ -242,16 +279,16 @@ impl FigApp {
     /// changed (not during a gesture, a live preview or while a version is shown). The file is
     /// encoded on a thread of its own, so a big one doesn't hold up the window, and written here.
     pub(super) fn auto_save_tick(&mut self, ctx: &egui::Context, now: f64) {
-        let mut failed = self.auto_save_done();
+        let mut failed = self.saves_done();
         // The browser has no files to save to.
         let on = !cfg!(target_arch = "wasm32") && self.session.prefs.auto_save;
-        let saving = &self.ui.auto_saving;
+        let saving = &self.ui.saving;
         let due = |d: &&figcraft_engine::DocState| {
             d.path.as_deref().is_some_and(|p| d.images_lost_saving_to(p).is_none())
                 && d.branch_of.is_none()
                 && d.preview.is_none()
                 && d.is_dirty()
-                && !saving.iter().any(|(uid, _)| *uid == d.uid)
+                && !saving.iter().any(|s| s.uid == d.uid)
         };
         let changes = if on { self.session.docs.iter().filter(due).map(|d| d.revision).reduce(u64::wrapping_add) } else { None };
         match changes {
@@ -270,23 +307,16 @@ impl FigApp {
                     let files: Vec<_> =
                         self.session.docs.iter().filter(due).map(|d| (d.uid, figcraft_engine::cmd::file::FileSnapshot::of(d))).collect();
                     for (uid, file) in files {
-                        let encode = move || {
-                            let bytes = file.encode();
-                            (file, bytes)
-                        };
-                        match std::thread::Builder::new().name("figcraft-save".into()).stack_size(figcraft_render::RENDER_STACK).spawn(encode) {
-                            Ok(h) => self.ui.auto_saving.push((uid, h)),
-                            Err(e) => {
-                                failed.get_or_insert(e.to_string());
-                                self.ui.auto_save_at = Some((now + AUTO_SAVE_RETRY_SECS, changes));
-                            }
+                        if let Err(e) = self.start_saving(uid, file, false) {
+                            failed.get_or_insert(e.to_string());
+                            self.ui.auto_save_at = Some((now + AUTO_SAVE_RETRY_SECS, changes));
                         }
                     }
                 }
             }
         }
-        if !self.ui.auto_saving.is_empty() {
-            // Look again shortly for the files being encoded.
+        if !self.ui.saving.is_empty() {
+            // Look again shortly for the files being written (and move their progress note on).
             repaint_in(ctx, 0.1);
         }
         if let Some(e) = failed {
@@ -294,24 +324,51 @@ impl FigApp {
         }
     }
 
-    /// Write the files whose auto-save encoding finished; the first error, if one failed.
-    fn auto_save_done(&mut self) -> Option<String> {
-        if self.ui.auto_saving.is_empty() {
+    /// Put in place the files whose writing finished. A Save says it's done (or why it failed)
+    /// itself; the first auto-save error is returned.
+    fn saves_done(&mut self) -> Option<String> {
+        if self.ui.saving.is_empty() {
             return None;
         }
         let mut failed = None;
-        let done: Vec<_> = self.ui.auto_saving.extract_if(.., |(_, h)| h.is_finished()).collect();
-        for (_, h) in done {
-            let saved = match h.join() {
-                Ok((snapshot, Ok(bytes))) => snapshot.save(&mut self.session, &bytes).map(|_| ()).map_err(|e| e.to_string()),
+        let done: Vec<_> = self.ui.saving.extract_if(.., |s| s.job.is_finished()).collect();
+        for saving in done {
+            let saved = match saving.job.join() {
+                Ok((snapshot, Ok(staged))) => snapshot.save(&mut self.session, staged).map(|_| ()).map_err(|e| e.to_string()),
                 Ok((_, Err(e))) => Err(e.to_string()),
                 Err(_) => Err("the file couldn't be encoded".to_string()),
             };
-            if let Err(e) = saved {
-                failed.get_or_insert(e);
+            match saved {
+                // Saved again for the edits made while it was written.
+                Ok(()) if saving.again && self.session.docs.iter().any(|d| d.uid == saving.uid && d.is_dirty()) => self.save_tab_again(saving.uid),
+                Ok(()) if saving.asked => self.toast(i18n::tr("Saved")),
+                Ok(()) => {}
+                Err(e) if saving.asked => self.show_error(e),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
             }
         }
         failed
+    }
+
+    /// Wait for the files being saved on their own threads and put them in place (tests).
+    #[cfg(test)]
+    pub(crate) fn finish_saves(&mut self) {
+        while !self.ui.saving.is_empty() {
+            while self.ui.saving.iter().any(|s| !s.job.is_finished()) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.saves_done();
+        }
+    }
+
+    /// Save tab `uid`'s file again (Save was asked while it was being written).
+    fn save_tab_again(&mut self, uid: u64) {
+        let Some(i) = self.session.docs.iter().position(|d| d.uid == uid) else { return };
+        let active = std::mem::replace(&mut self.session.active, i);
+        self.save_in_background();
+        self.session.active = active;
     }
 }
 

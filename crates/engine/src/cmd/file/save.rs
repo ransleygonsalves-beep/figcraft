@@ -1,7 +1,10 @@
 use super::export::export_fig;
-use super::load::{ext, file_stem, write};
+use super::load::{ext, file_stem};
 use super::open::remember;
 use super::*;
+use figcraft_format::StagedFile;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Thumbnail PNG of the chosen frame, or the first page's content (file browsers / home screen).
 pub fn thumbnail(doc: &Document) -> Option<Vec<u8>> {
@@ -47,9 +50,43 @@ pub fn file_bytes_at(ds: &DocState, path: &str) -> Result<Vec<u8>> {
     FileSnapshot::of(ds).encode_at(Some(path))
 }
 
+/// How far a save on another thread has got, for a progress bar: the bytes handed to the file so
+/// far (before compression), of about how many the file on disk holds now.
+#[derive(Debug, Default)]
+pub struct SaveProgress {
+    written: AtomicU64,
+    expected: AtomicU64,
+}
+
+impl SaveProgress {
+    /// How far the save has got, from 0 to 1 (short of 1 until it's done). `None` while it
+    /// prepares (the thumbnail comes first) and when how much there is to write isn't known (the
+    /// first save of a file; then a bar can only say it's busy).
+    pub fn fraction(&self) -> Option<f32> {
+        let (written, expected) = (self.written.load(Relaxed), self.expected.load(Relaxed));
+        (written > 0 && expected > 0).then(|| (written as f64 / expected as f64).min(0.99) as f32)
+    }
+}
+
+/// The file of the active tab (the main file for a branch tab, with its branches) as a snapshot to
+/// save on another thread ([`FileSnapshot::stage`], then [`FileSnapshot::save`]), refused for what
+/// `file.save` refuses: a file without a path or saved as `.fig` (those need Save as), pictures still
+/// arriving, images that would be lost, changes another app made on disk.
+pub fn snapshot_to_save(s: &Session) -> Result<FileSnapshot> {
+    crate::live::refuse_while_loading(s.doc()?, "Saving a copy")?;
+    let ds = s.docs.get(crate::branches::file_tab(s)).ok_or(EngineError::NoDocument)?;
+    let path = ds.path.as_deref().ok_or_else(|| EngineError::Disabled("file.save".into(), "the file has no path yet: pass `path`".into()))?;
+    if ext(path) == "fig" {
+        return Err(EngineError::Disabled("file.save".into(), "the saved path ends in .fig: choose Save as or pass `path`".into()));
+    }
+    refuse_dropping_images(ds, path)?;
+    refuse_overwriting_changes(ds, path)?;
+    Ok(FileSnapshot::of(ds))
+}
+
 /// A document's file as it is at one moment, so the slow part of saving it (the thumbnail and the
-/// encoding) can run on another thread while editing goes on: [`encode`](Self::encode) there, then
-/// [`save`](Self::save) the bytes back on the session's thread.
+/// encoding) can run on another thread while editing goes on: [`stage`](Self::stage) there, then
+/// [`save`](Self::save) the staged file on the session's thread.
 pub struct FileSnapshot {
     uid: u64,
     path: Option<String>,
@@ -60,6 +97,8 @@ pub struct FileSnapshot {
     page: NodeId,
     versions: Vec<Version>,
     branches: Vec<figcraft_format::Branch>,
+    /// The folders the session's file access was confined to: they still apply on another thread.
+    roots: Option<Arc<crate::file_access::Roots>>,
 }
 
 impl FileSnapshot {
@@ -73,6 +112,7 @@ impl FileSnapshot {
             page: ds.page,
             versions: ds.versions.clone(),
             branches: ds.branches.clone(),
+            roots: crate::file_access::current(),
         }
     }
 
@@ -84,6 +124,13 @@ impl FileSnapshot {
     /// [`encode`](Self::encode) for the file at `path`: library links also say where their
     /// files are from its folder.
     fn encode_at(&self, path: Option<&str>) -> Result<Vec<u8>> {
+        let (doc, thumb) = self.prepared(path);
+        figcraft_format::save_bytes_with_history(&doc, thumb.as_deref(), &self.versions, &self.branches)
+            .map_err(|e| EngineError::Other(e.to_string()))
+    }
+
+    /// The document as it is written to the file at `path`, and its thumbnail.
+    fn prepared(&self, path: Option<&str>) -> (Document, Option<Vec<u8>>) {
         let mut doc = (*self.doc).clone();
         let opening = doc.pages.iter().copied().find(|&p| matches!(doc.get(p).map(|n| &n.kind), Ok(NodeKind::Page { opening: true, .. })));
         doc.current_page = Some(opening.unwrap_or(self.page));
@@ -91,21 +138,49 @@ impl FileSnapshot {
             crate::library::relate_links(&mut doc, path);
         }
         let thumb = thumbnail(&doc);
-        figcraft_format::save_bytes_with_history(&doc, thumb.as_deref(), &self.versions, &self.branches)
-            .map_err(|e| EngineError::Other(e.to_string()))
+        (doc, thumb)
     }
 
-    /// Write `bytes` (this snapshot's [`encode`](Self::encode)) to the document's file: it is saved
-    /// as of the snapshot, and edits since stay unsaved. False (nothing written) when the document
-    /// was closed, saved, reverted or given another path since: the bytes are out of date.
-    pub fn save(self, s: &mut Session, bytes: &[u8]) -> Result<bool> {
+    /// The name of the document's file, for a person ("Health & Wellness Goa").
+    pub fn name(&self) -> String {
+        self.path.as_deref().map_or_else(|| self.doc.name.clone(), file_stem)
+    }
+
+    /// The file written next to the document's own as it is encoded (so a large file isn't held in
+    /// memory a second time), for [`save`](Self::save) to put in place. `progress` follows it.
+    pub fn stage(&self, progress: &SaveProgress) -> Result<StagedFile> {
+        let path = self.path.as_deref().ok_or(EngineError::NoDocument)?;
+        self.stage_at(path, progress)
+    }
+
+    /// [`stage`](Self::stage) for the file at `path`, within the folders the session was confined to.
+    fn stage_at(&self, path: &str, progress: &SaveProgress) -> Result<StagedFile> {
+        crate::file_access::confined(self.roots.as_ref(), || {
+            // About as much as the file holds now: only its directory is read.
+            let expected = crate::file_access::open(path).ok().and_then(|f| figcraft_format::unpacked_size(std::io::BufReader::new(f)));
+            progress.expected.store(expected.unwrap_or(0), Relaxed);
+            let (doc, thumb) = self.prepared(Some(path));
+            crate::file_access::stage(path, |file| {
+                let out = std::io::BufWriter::new(file);
+                figcraft_format::save_with_history_to(out, &doc, thumb.as_deref(), &self.versions, &self.branches, &progress.written)
+                    .map_err(std::io::Error::other)?
+                    .flush()
+            })
+        })
+    }
+
+    /// Put `staged` (this snapshot's [`stage`](Self::stage)) in place of the document's file: it is
+    /// saved as of the snapshot, and edits since stay unsaved. False (nothing written, the staged
+    /// file removed) when the document was closed, saved, reverted or given another path since:
+    /// the file is out of date.
+    pub fn save(self, s: &mut Session, staged: StagedFile) -> Result<bool> {
         let Some(ds) = s.docs.iter_mut().find(|d| d.uid == self.uid && d.path == self.path && Arc::ptr_eq(&d.saved_doc, &self.saved)) else {
             return Ok(false);
         };
         let path = self.path.as_deref().ok_or(EngineError::NoDocument)?;
         refuse_dropping_images(ds, path)?;
         refuse_overwriting_changes(ds, path)?;
-        write(path, bytes)?;
+        staged.commit().map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         ds.note_on_disk();
         // The history or branches may have changed since: then they still count as unsaved.
         if ds.revision == self.revision {
@@ -193,19 +268,21 @@ fn save_to(s: &mut Session, path: Option<String>) -> Result<Value> {
     {
         Arc::make_mut(&mut snapshot.doc).name = file_stem(path);
     }
-    let bytes = snapshot.encode_at(path.as_deref().or(snapshot.path.as_deref()))?;
     let Some(path) = path else {
+        let bytes = snapshot.encode_at(snapshot.path.as_deref())?;
         // The download can still be refused: the caller marks the file saved once it was delivered.
         let name = format!("{}.figcraft", ds.doc.name);
         return Ok(json!({"name": name, "bytes": bytes.len(), "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}));
     };
-    write(&path, &bytes)?;
+    let staged = snapshot.stage_at(&path, &SaveProgress::default())?;
+    let bytes = staged.len();
+    staged.commit().map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     ds.doc = snapshot.doc;
     ds.path = Some(path.clone());
     ds.note_on_disk();
     mark_saved(s, &json!({}))?;
     remember(s, &path);
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    Ok(json!({"path": path, "bytes": bytes}))
 }
 
 /// The file of the active tab (with its branch tabs) now matches what was written or delivered.

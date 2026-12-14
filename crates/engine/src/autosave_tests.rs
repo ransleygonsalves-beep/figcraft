@@ -103,22 +103,45 @@ fn a_file_encoded_elsewhere_is_saved_as_of_its_snapshot() {
     s.execute("file.save", &json!({"path": path})).unwrap();
     rect(&mut s, 0.0);
     let file = FileSnapshot::of(s.ds().unwrap());
-    let bytes = file.encode().unwrap();
+    let staged = file.stage(&crate::cmd::file::SaveProgress::default()).unwrap();
     rect(&mut s, 50.0);
-    assert!(file.save(&mut s, &bytes).unwrap());
+    assert!(file.save(&mut s, staged).unwrap());
     assert!(s.ds().unwrap().is_dirty(), "the edit since the snapshot is still unsaved");
     let mut t = Session::empty();
     t.execute("file.open", &json!({"path": path})).unwrap();
     assert_eq!(t.ds().unwrap().doc.page_content_bounds(t.ds().unwrap().page).unwrap().x1, 10.0, "the file is the snapshot");
-    // Saved meanwhile: the older bytes never overwrite the newer file.
+    // Saved meanwhile: the older file never overwrites the newer file.
     let file = FileSnapshot::of(s.ds().unwrap());
-    let bytes = file.encode().unwrap();
+    let staged = file.stage(&crate::cmd::file::SaveProgress::default()).unwrap();
     rect(&mut s, 100.0);
     s.execute("file.save", &json!({})).unwrap();
-    assert!(!file.save(&mut s, &bytes).unwrap());
+    assert!(!file.save(&mut s, staged).unwrap());
     assert!(!s.ds().unwrap().is_dirty());
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp-figcraft-")).collect();
+    assert!(left.is_empty(), "an out-of-date staged file is removed, not left next to the file: {left:?}");
     let mut t = Session::empty();
     t.execute("file.open", &json!({"path": path})).unwrap();
     assert_eq!(t.ds().unwrap().doc.page_content_bounds(t.ds().unwrap().page).unwrap().x1, 110.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_save_on_another_thread_says_how_far_it_got() {
+    use crate::cmd::file::{SaveProgress, snapshot_to_save};
+    assert!(snapshot_to_save(&Session::new()).is_err(), "a file without a path needs Save as");
+    let dir = std::env::temp_dir().join(format!("figcraft-save-progress-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("progress.figcraft").to_string_lossy().to_string();
+    let mut s = Session::new();
+    rect(&mut s, 0.0);
+    s.execute("file.save", &json!({"path": path})).unwrap();
+    rect(&mut s, 50.0);
+    let file = snapshot_to_save(&s).unwrap();
+    let progress = SaveProgress::default();
+    assert_eq!(progress.fraction(), None, "nothing written yet");
+    let staged = file.stage(&progress).unwrap();
+    assert!(progress.fraction().is_some_and(|f| f > 0.5 && f < 1.0), "about all of it, short of done: {:?}", progress.fraction());
+    assert!(file.save(&mut s, staged).unwrap());
+    assert!(!s.ds().unwrap().is_dirty());
     let _ = std::fs::remove_dir_all(&dir);
 }

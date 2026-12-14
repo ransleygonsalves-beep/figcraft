@@ -32,6 +32,7 @@ pub mod pending_open;
 mod pictures_note;
 pub mod popover;
 pub mod present;
+mod save_note;
 pub mod shortcuts;
 pub mod tabs;
 pub mod team;
@@ -437,9 +438,7 @@ pub use services::{
     egui_copy_text, unreadable,
 };
 use services::{DialogDone, PickFuture, Picked, RepaintWaker};
-pub use state::{
-    AutoSaveEncoding, CANVAS_MIN, LEFT_PANEL, LeftTab, MobilePanel, NARROW_WIDTH, PANEL_DEFAULT, RIGHT_PANEL, RightTab, TitleBar, fit_panels,
-};
+pub use state::{CANVAS_MIN, LEFT_PANEL, LeftTab, MobilePanel, NARROW_WIDTH, PANEL_DEFAULT, RIGHT_PANEL, RightTab, TitleBar, fit_panels};
 
 /// A native dialog in flight. The app keeps working while it is open, so its result goes to the
 /// file and window it was opened for, not to whichever is in front when it closes.
@@ -687,8 +686,8 @@ pub struct UiState {
     /// With auto-save on: when (monotonic [`FrameClock`], seconds) files with unsaved changes are next saved, and
     /// the revisions of those files it waits on (a change restarts the wait).
     pub auto_save_at: Option<(f64, u64)>,
-    /// Files being encoded for auto-save on threads of their own (tab `uid`).
-    pub auto_saving: Vec<(u64, AutoSaveEncoding)>,
+    /// Files being saved on threads of their own (auto-save, and Save in the desktop app).
+    pub saving: Vec<state::Saving>,
     /// The Assets panel shows the libraries view (publish this file, enabled libraries).
     pub libraries: bool,
     /// Keyboard navigation: the region with the keyboard, keyboard mode (F6, Tab).
@@ -841,7 +840,7 @@ impl Default for UiState {
             held: egui::Modifiers::NONE,
             next_autosave: 0.0,
             auto_save_at: None,
-            auto_saving: Vec::new(),
+            saving: Vec::new(),
             libraries: false,
             nav: a11y::Nav::default(),
             plugins_window: false,
