@@ -354,6 +354,21 @@ pub enum NetRequest {
 }
 
 impl NetRequest {
+    /// This request without the pictures and snapshot an account request carries: what a command
+    /// that runs again needs to recognise it ([`stands_for`](Self::stands_for)) once it is answered.
+    pub(crate) fn without_payload(&self) -> NetRequest {
+        let NetRequest::Account { server, auth, reqs } = self else { return self.clone() };
+        let reqs = reqs
+            .iter()
+            .map(|r| match r {
+                AccountReq::PutPictures { .. } => AccountReq::PutPictures { pictures: Vec::new() },
+                AccountReq::Publish { name, .. } => AccountReq::Publish { name: name.clone(), snapshot: Vec::new() },
+                other => other.clone(),
+            })
+            .collect();
+        NetRequest::Account { server: server.clone(), auth: auth.clone(), reqs }
+    }
+
     /// What a session without the network says.
     pub(crate) fn unavailable(&self) -> &'static str {
         match self {

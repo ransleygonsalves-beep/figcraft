@@ -6,7 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use figcraft_collab::message::{ClientMsg, LibraryReply, LibraryReq, PluginEntry, PluginReply, PluginReq};
+use figcraft_collab::images::has_stubs;
+use figcraft_collab::message::{AccountReply, AccountReq, AccountUser, ClientMsg, LibraryReply, LibraryReq, PluginEntry, PluginReply, PluginReq};
 use figcraft_plugin::bundle::{Bundle, sha256_hex};
 use serde_json::json;
 
@@ -27,6 +28,9 @@ struct Wire {
     waited: usize,
     /// The team library the scripted server keeps (an archive), if any.
     library: Option<Vec<u8>>,
+    /// The account requests the scripted server took, each as its kind and the picture bytes it
+    /// carried (a publish: the snapshot's pictures, which must have been taken out).
+    taken: Vec<(&'static str, usize)>,
 }
 
 struct Link(Arc<Mutex<Wire>>);
@@ -108,6 +112,26 @@ fn library(w: &mut Wire, req: LibraryReq) -> LibraryReply {
     }
 }
 
+/// A server that signs everyone in and takes every picture and file.
+fn account(w: &mut Wire, reqs: &[AccountReq]) -> (AccountReply, Vec<AccountReply>) {
+    let user = AccountUser { id: 1, email: "a@example.com".into(), name: "A".into(), admin: false, disabled: false };
+    let replies = reqs
+        .iter()
+        .map(|r| match r {
+            AccountReq::PutPictures { pictures } => {
+                w.taken.push(("pictures", pictures.iter().map(|p| p.bytes.len()).sum()));
+                AccountReply::Done
+            }
+            AccountReq::Publish { snapshot, .. } => {
+                w.taken.push(("publish", if has_stubs(snapshot) { 0 } else { usize::MAX }));
+                AccountReply::Published { file: "f1".into() }
+            }
+            _ => AccountReply::Done,
+        })
+        .collect();
+    (AccountReply::SignedIn { token: "t".into(), user }, replies)
+}
+
 fn session(background: bool) -> (Session, Arc<Mutex<Wire>>) {
     let wire = Arc::new(Mutex::new(Wire { background, ..Wire::default() }));
     let mut s = Session::new();
@@ -127,7 +151,7 @@ fn answer(s: &mut Session, wire: &Arc<Mutex<Wire>>) -> usize {
             NetRequest::Upload(_) => NetReply::Upload(Err("no".into())),
             NetRequest::Hosting { .. } => NetReply::Hosting(Err("no".into())),
             NetRequest::Share { .. } => NetReply::Share(Err("no".into())),
-            NetRequest::Account { .. } => NetReply::Account(Err("no".into())),
+            NetRequest::Account { reqs, .. } => NetReply::Account(Ok(account(&mut w, &reqs))),
         };
         w.answers.push(Event::Net { job: *job, reply: Box::new(reply) });
     }
@@ -344,4 +368,62 @@ fn a_confined_update_check_reports_the_refusal_not_the_cached_library() {
     let u = s.execute("library.updates", &json!({})).unwrap();
     assert_eq!((u["count"].clone(), u["errors"].as_array().map(Vec::len)), (json!(0), Some(0)), "{u}");
     assert_eq!(wire.lock().unwrap().waited, waited + 1);
+}
+
+/// A PNG with `extra` bytes of noise after its image, so it is as big as a photo: no two alike.
+fn photo(k: u8, extra: usize) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([k, 7, 0, 255]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out.extend((0..extra).map(|i| (i as u8).wrapping_mul(31).wrapping_add(k)));
+    out
+}
+
+/// Saving a big file to the team server in the app (the desktop's Save) sent its pictures in parts
+/// but ran the whole publish again for each answer, rebuilding the file's upload every time and
+/// keeping every part it had sent: a file of hundreds of parts took the memory of the machine and
+/// froze the window. Each part goes out once, with its own pictures, and what has been sent is not
+/// kept while the next part is waited for.
+#[test]
+fn a_big_publish_sends_each_part_once_and_keeps_none_of_what_it_sent() {
+    const PICTURE: usize = 9 << 20;
+    let (mut s, wire) = session(true);
+    s.prefs.accounts.push(crate::sharing::accounts::SignedIn {
+        server: SERVER.into(),
+        token: "t".into(),
+        id: 1,
+        email: "a@example.com".into(),
+        name: "A".into(),
+        admin: false,
+    });
+    for k in 0..3 {
+        let doc = std::sync::Arc::make_mut(&mut s.ds_mut().unwrap().doc);
+        figcraft_format::add_image(doc, photo(k, PICTURE)).unwrap();
+    }
+
+    assert!(s.start_background("account.publish", json!({"server": SERVER})).unwrap().is_none());
+    let mut kept = Vec::new();
+    for _ in 0..10 {
+        if s.take_background_done().is_some() || answer(&mut s, &wire) == 0 {
+            break;
+        }
+        // The payload still held by what the job has sent and had answered.
+        kept.push(s.background.jobs.iter().flat_map(|j| &j.answers).map(|(sent, _)| payload(sent)).sum::<usize>());
+    }
+    let w = wire.lock().unwrap();
+    // One picture to a part, in whatever order the document lists them; then the snapshot, its pictures out.
+    let one = photo(0, PICTURE).len();
+    assert_eq!(w.taken, [("pictures", one), ("pictures", one), ("pictures", one), ("publish", 0)]);
+    assert!(kept.iter().all(|&n| n == 0), "the job kept sent pictures while it waited: {kept:?}");
+}
+
+fn payload(req: &NetRequest) -> usize {
+    let NetRequest::Account { reqs, .. } = req else { return 0 };
+    reqs.iter()
+        .map(|r| match r {
+            AccountReq::PutPictures { pictures } => pictures.iter().map(|p| p.bytes.len()).sum(),
+            AccountReq::Publish { snapshot, .. } => snapshot.len(),
+            _ => 0,
+        })
+        .sum()
 }

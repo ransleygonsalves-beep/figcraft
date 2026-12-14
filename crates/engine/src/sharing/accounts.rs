@@ -12,6 +12,7 @@ use figcraft_collab::message::{
     VersionInfo,
 };
 use figcraft_collab::{Change, Replica};
+use figcraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -287,12 +288,19 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
 /// How many picture bytes go in one message when a file is put on the server.
 const PICTURES_PER_PART: usize = 16 << 20;
 
-/// Put `snapshot` on the server as file `name`: its pictures first, in parts of about
-/// [`PICTURES_PER_PART`], then the snapshot with stubs, so no one message carries a big file
-/// whole. A server that doesn't answer the first part (one from before parts can't read it) gets
-/// the snapshot whole, as before.
-fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, snapshot: Vec<Change>) -> Result<(String, Vec<AccountReply>)> {
-    let mut stubbed = snapshot.clone();
+/// A file's upload: its snapshot with the pictures taken out (stubs in their place) and the
+/// pictures in parts of about [`PICTURES_PER_PART`]. A part or snapshot is left empty once sent:
+/// when the command runs again its request is rebuilt from the empty one, which is all it takes to
+/// recognise the answer to it.
+struct Upload {
+    stubbed: Vec<Change>,
+    parts: Vec<Vec<ImageBytes>>,
+}
+
+/// Build `doc`'s upload. Costs about the file's size several times over, so a command run in the
+/// background builds it once and keeps it for its next runs (`Session::job_cache_put`).
+fn build_upload(cmd: &str, doc: &Document) -> Result<Upload> {
+    let mut stubbed = Replica::new(doc.clone()).snapshot().map_err(|e| bad(cmd, e.to_string()))?;
     let mut parts: Vec<Vec<ImageBytes>> = Vec::new();
     let mut size = PICTURES_PER_PART;
     figcraft_collab::images::take_out(&mut stubbed, &mut |key, img| {
@@ -305,25 +313,46 @@ fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, snapsho
         Ok(())
     })
     .map_err(|e| bad(cmd, e.to_string()))?;
-    let mut parts = parts.into_iter();
-    let Some(first) = parts.next() else {
-        return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]);
+    Ok(Upload { stubbed, parts })
+}
+
+/// Put `doc` on the server as file `name`: its pictures first, in parts of about
+/// [`PICTURES_PER_PART`], then the snapshot with stubs, so no one message carries a big file
+/// whole. A server that doesn't answer the first part (one from before parts can't read it) gets
+/// the snapshot whole, as before.
+fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, doc: &Document) -> Result<(String, Vec<AccountReply>)> {
+    let mut up = match s.job_cache_take::<Upload>() {
+        Some(up) => up,
+        None => build_upload(cmd, doc)?,
     };
+    let sent = send_upload(s, cmd, p, name, doc, &mut up);
+    s.job_cache_put(up);
+    sent
+}
+
+fn send_upload(s: &mut Session, cmd: &str, p: &Value, name: String, doc: &Document, up: &mut Upload) -> Result<(String, Vec<AccountReply>)> {
+    if up.parts.is_empty() {
+        return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: std::mem::take(&mut up.stubbed) }]);
+    }
     let server = server_of(s, cmd, p)?;
     let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(cmd, SIGN_IN_FIRST))?;
+    let first = std::mem::take(&mut up.parts[0]);
     match ask(s, &server, AccountAuth::Session { token }, vec![AccountReq::PutPictures { pictures: first }]) {
         Ok((_, _, replies)) => {
             if let Some(AccountReply::Failed { reason }) = replies.into_iter().find(|r| matches!(r, AccountReply::Failed { .. })) {
                 return Err(EngineError::Other(reason));
             }
         }
-        Err(_) => return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]),
+        Err(EngineError::Waiting) => return Err(EngineError::Waiting),
+        Err(_) => {
+            let snapshot = Replica::new(doc.clone()).snapshot().map_err(|e| bad(cmd, e.to_string()))?;
+            return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]);
+        }
     }
-    drop(snapshot);
-    for part in parts {
-        as_me(s, cmd, p, vec![AccountReq::PutPictures { pictures: part }])?;
+    for part in up.parts.iter_mut().skip(1) {
+        as_me(s, cmd, p, vec![AccountReq::PutPictures { pictures: std::mem::take(part) }])?;
     }
-    as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: stubbed }])
+    as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: std::mem::take(&mut up.stubbed) }])
 }
 
 fn publish(s: &mut Session, p: &Value) -> Result<Value> {
@@ -331,8 +360,7 @@ fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, draft) = s.ds().map(|ds| (ds.doc.clone(), ds.uid))?;
     let name = string(p, "name").unwrap_or_else(|| doc.name.clone());
     let team = string(p, "team").filter(|t| !t.is_empty());
-    let snapshot = Replica::new((*doc).clone()).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
-    let (server, replies) = publish_in_parts(s, CMD, p, name, snapshot)?;
+    let (server, replies) = publish_in_parts(s, CMD, p, name, &doc)?;
     let Some(AccountReply::Published { file }) = replies.first().cloned() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };
