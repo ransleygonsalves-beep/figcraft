@@ -217,7 +217,8 @@ fn merged_list(base: &Document, key: &Key, b: Option<&Change>, m: Option<&Change
         return None;
     }
     let o = prop.get(base.node(*id)?).ok()?;
-    merge_items(o.0.as_array()?, bv.0.as_array()?, mv.0.as_array()?).map(|v| Json(Value::Array(v)))
+    let (o, bv, mv) = (o.value(), bv.value(), mv.value());
+    merge_items(o.as_array()?, bv.as_array()?, mv.as_array()?).map(|v| Json::from_value(&Value::Array(v)))
 }
 
 /// Layer properties whose fields merge one by one: auto layout settings, a frame's (`layout`) and
@@ -259,7 +260,7 @@ fn merged_fields(base: &Document, key: &Key, b: Option<&Change>, m: Option<&Chan
         return None;
     }
     let o = prop.get(base.node(*id)?).ok()?;
-    merge_fields(&o.0, &bv.0, &mv.0)
+    merge_fields(&o.value(), &bv.value(), &mv.value())
 }
 
 /// Whether layer `n` of `doc` is placed by its parent's auto layout (not absolute).
@@ -419,7 +420,7 @@ pub fn plan(base: &Document, branch: &Document, main: &Document) -> Result<Plan,
             continue;
         }
         match (&k, merged_fields(base, &k, only(&bi, &bc), only(mi, &mc))) {
-            (_, Some(f)) if f.branch.is_empty() => lists.push((bi, mi.clone(), Json(Value::Object(f.merged)))),
+            (_, Some(f)) if f.branch.is_empty() => lists.push((bi, mi.clone(), Json::from_value(&Value::Object(f.merged)))),
             (Key::Node(id, prop), Some(f)) => {
                 for name in f.branch.keys() {
                     let key = Key::Field(*id, *prop, name.clone());
@@ -510,7 +511,7 @@ impl Plan {
                     Some(v) => value.insert(name.clone(), v.clone()),
                 };
             }
-            out.push(Change::Set { id: *id, prop: *prop, value: Json(Value::Object(value)) });
+            out.push(Change::Set { id: *id, prop: *prop, value: Json::from_value(&Value::Object(value)) });
         }
         out
     }

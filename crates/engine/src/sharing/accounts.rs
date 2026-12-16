@@ -12,6 +12,9 @@ use figcraft_collab::message::{
     VersionInfo,
 };
 use figcraft_collab::{Change, Replica};
+use std::sync::Arc;
+
+use figcraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -287,43 +290,120 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
 /// How many picture bytes go in one message when a file is put on the server.
 const PICTURES_PER_PART: usize = 16 << 20;
 
-/// Put `snapshot` on the server as file `name`: its pictures first, in parts of about
-/// [`PICTURES_PER_PART`], then the snapshot with stubs, so no one message carries a big file
-/// whole. A server that doesn't answer the first part (one from before parts can't read it) gets
-/// the snapshot whole, as before.
-fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, snapshot: Vec<Change>) -> Result<(String, Vec<AccountReply>)> {
-    let mut stubbed = snapshot.clone();
-    let mut parts: Vec<Vec<ImageBytes>> = Vec::new();
+/// A file's upload: its snapshot with the pictures taken out (stubs in their place) and the
+/// pictures in parts of about [`PICTURES_PER_PART`]. A part or snapshot is left empty once sent:
+/// when the command runs again its request is rebuilt from the empty one, which is all it takes to
+/// recognise the answer to it.
+struct Upload {
+    stubbed: Vec<Change>,
+    parts: Vec<Vec<(String, Arc<Vec<u8>>)>>,
+}
+
+/// Build `doc`'s upload. The pictures are taken out of a copy of `doc` before it becomes changes,
+/// and each part holds its pictures' bytes as `doc` shares them: a part is copied into a message
+/// only when it is sent, so a file with gigabytes of pictures doesn't hold them a second time (or
+/// as base64 text). Still costs about the document's layers again, so a command run in the
+/// background builds it once and keeps it for its next runs (`Session::job_cache_put`).
+fn build_upload(cmd: &str, doc: &Document) -> Result<Upload> {
+    let mut light = doc.clone();
+    let mut parts: Vec<Vec<(String, Arc<Vec<u8>>)>> = Vec::new();
     let mut size = PICTURES_PER_PART;
-    figcraft_collab::images::take_out(&mut stubbed, &mut |key, img| {
+    figcraft_collab::images::take_out_of_document(&mut light, &mut |key, img| {
         if size + img.bytes.len() > PICTURES_PER_PART {
             parts.push(Vec::new());
             size = 0;
         }
         size += img.bytes.len();
-        parts.last_mut().into_iter().for_each(|part| part.push(ImageBytes { key: key.to_string(), bytes: (*img.bytes).clone() }));
+        parts.last_mut().into_iter().for_each(|part| part.push((key.to_string(), img.bytes.clone())));
         Ok(())
     })
     .map_err(|e| bad(cmd, e.to_string()))?;
-    let mut parts = parts.into_iter();
-    let Some(first) = parts.next() else {
-        return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]);
+    let stubbed = Replica::new(light).snapshot().map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(Upload { stubbed, parts })
+}
+
+/// A part's pictures as a message carries them (copied: the part keeps them until the server has
+/// taken them, so a part that didn't get through can be sent again).
+fn part_message(part: &[(String, Arc<Vec<u8>>)]) -> Vec<ImageBytes> {
+    part.iter().map(|(key, bytes)| ImageBytes { key: key.clone(), bytes: bytes.as_ref().clone() }).collect()
+}
+
+/// How many times a part of pictures is sent before the upload gives up: a large file sends many
+/// parts over minutes, and one dropped connection shouldn't lose all of them. Sending a part again
+/// is harmless (the server keeps a picture under its content's hash).
+const PART_TRIES: usize = 3;
+
+/// Send `up`'s part `i`, again after a connection that failed; emptied once the server took it.
+/// `Some(reason)`: the server refused it (not tried again); an error: the answer is on its way
+/// ([`EngineError::Waiting`]), or the connection failed every try.
+fn put_part(s: &mut Session, server: &str, token: &str, up: &mut Upload, i: usize) -> Result<Option<String>> {
+    let mut tries_left = PART_TRIES;
+    loop {
+        tries_left -= 1;
+        let pictures = part_message(&up.parts[i]);
+        match ask(s, server, AccountAuth::Session { token: token.to_string() }, vec![AccountReq::PutPictures { pictures }]) {
+            Ok((_, _, replies)) => {
+                if let Some(AccountReply::Failed { reason }) = replies.into_iter().find(|r| matches!(r, AccountReply::Failed { .. })) {
+                    return Ok(Some(reason));
+                }
+                up.parts[i].clear();
+                return Ok(None);
+            }
+            Err(EngineError::Waiting) => return Err(EngineError::Waiting),
+            Err(e) if tries_left == 0 => return Err(e),
+            Err(e) => log::warn!("a part of the file's pictures didn't reach the server ({e}); sending it again"),
+        }
+    }
+}
+
+/// Put `doc` on the server as file `name`: its pictures first, in parts of about
+/// [`PICTURES_PER_PART`], then the snapshot with stubs, so no one message carries a big file
+/// whole. A server that doesn't answer the first part (one from before parts can't read it) gets
+/// the snapshot whole, as before.
+fn publish_in_parts(s: &mut Session, cmd: &str, p: &Value, name: String, doc: &Document) -> Result<(String, Vec<AccountReply>)> {
+    let mut up = match s.job_cache_take::<Upload>() {
+        Some(up) => up,
+        None => build_upload(cmd, doc)?,
     };
+    let sent = send_upload(s, cmd, p, name, doc, &mut up);
+    s.job_cache_put(up);
+    sent
+}
+
+fn send_upload(s: &mut Session, cmd: &str, p: &Value, name: String, doc: &Document, up: &mut Upload) -> Result<(String, Vec<AccountReply>)> {
+    if up.parts.is_empty() {
+        return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: std::mem::take(&mut up.stubbed) }]);
+    }
     let server = server_of(s, cmd, p)?;
     let token = signed_in(s, &server).map(|a| a.token.clone()).ok_or_else(|| bad(cmd, SIGN_IN_FIRST))?;
-    match ask(s, &server, AccountAuth::Session { token }, vec![AccountReq::PutPictures { pictures: first }]) {
-        Ok((_, _, replies)) => {
-            if let Some(AccountReply::Failed { reason }) = replies.into_iter().find(|r| matches!(r, AccountReply::Failed { .. })) {
-                return Err(EngineError::Other(reason));
-            }
+    match put_part(s, &server, &token, up, 0) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Err(EngineError::Other(reason)),
+        Err(EngineError::Waiting) => return Err(EngineError::Waiting),
+        // A server from before parts can't take one: it gets the snapshot whole, as before.
+        Err(_) => {
+            let snapshot = Replica::new(doc.clone()).snapshot().map_err(|e| bad(cmd, e.to_string()))?;
+            return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]);
         }
-        Err(_) => return as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot }]),
     }
-    drop(snapshot);
-    for part in parts {
-        as_me(s, cmd, p, vec![AccountReq::PutPictures { pictures: part }])?;
+    for i in 1..up.parts.len() {
+        if let Some(reason) = put_part(s, &server, &token, up, i)? {
+            return Err(EngineError::Other(reason));
+        }
     }
-    as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: stubbed }])
+    as_me(s, cmd, p, vec![AccountReq::Publish { name, snapshot: std::mem::take(&mut up.stubbed) }])
+}
+
+/// A file whose layers use pictures it hasn't got (more than FigCraft reads from one file: they
+/// stayed in the file on disk) isn't put on the server: its copy there would lose them for good.
+fn refuse_missing_pictures(doc: &Document) -> Result<()> {
+    let missing = figcraft_doc::used_images(doc).into_iter().filter(|key| !doc.images.contains_key(key)).count();
+    if missing == 0 {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "This file wasn't put on your team's server: {missing} of the pictures it uses weren't loaded (FigCraft reads up to 4 GB of pictures from one file), and the copy there would be missing them. The file on your computer still has them."
+    )))
 }
 
 fn publish(s: &mut Session, p: &Value) -> Result<Value> {
@@ -331,8 +411,8 @@ fn publish(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, draft) = s.ds().map(|ds| (ds.doc.clone(), ds.uid))?;
     let name = string(p, "name").unwrap_or_else(|| doc.name.clone());
     let team = string(p, "team").filter(|t| !t.is_empty());
-    let snapshot = Replica::new((*doc).clone()).snapshot().map_err(|e| bad(CMD, e.to_string()))?;
-    let (server, replies) = publish_in_parts(s, CMD, p, name, snapshot)?;
+    refuse_missing_pictures(&doc)?;
+    let (server, replies) = publish_in_parts(s, CMD, p, name, &doc)?;
     let Some(AccountReply::Published { file }) = replies.first().cloned() else {
         return Err(EngineError::Other("the server answered something else".into()));
     };

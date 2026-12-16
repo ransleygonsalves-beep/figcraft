@@ -267,7 +267,7 @@ fn a_restart_replays_past_a_logged_removal_of_an_image_in_use() {
         batch_id: 90,
         changes: vec![crate::Change::Remove { entry: crate::change::Entry::Image("img1".into()) }],
     }));
-    let rename = crate::Change::Set { id: page, prop: crate::change::Prop::Name, value: crate::change::Json(serde_json::json!("Renamed")) };
+    let rename = crate::Change::Set { id: page, prop: crate::change::Prop::Name, value: crate::change::Json::from(serde_json::json!("Renamed")) };
     journal.push(Journal::Accepted(message::Accepted { seq: next(2), author: a.id(), batch_id: 91, changes: vec![rename] }));
     let mut r = Server::restore(saved, "", Limits::default()).unwrap();
     for j in journal {

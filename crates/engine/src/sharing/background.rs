@@ -8,11 +8,16 @@
 //! command runs again from the start, on the file it started on, and each request it makes is
 //! answered from the answers so far, until it needs no new one: then its result is kept for the UI
 //! ([`Session::take_background_done`]). A command's steps before its requests are cheap, so
-//! running them again costs nothing worth noting.
+//! running them again costs nothing worth noting; one that isn't (a publish builds the whole file's
+//! upload) builds it once and keeps it for its next runs ([`Session::job_cache_take`]). What a
+//! request carried is dropped once it is answered ([`NetRequest::without_payload`]): a replay only
+//! needs to recognise it.
 //!
 //! Every other caller (scripts, the CLI, the MCP server, the control channel) runs commands as
 //! before, waiting for each answer; so does a link that can't send in the background. Nothing here
 //! starts a request: only a command does, when something asks for it.
+
+use std::any::Any;
 
 use serde_json::Value;
 
@@ -31,6 +36,8 @@ struct Job {
     answers: Vec<(NetRequest, NetReply)>,
     /// The request out now.
     out: Option<NetRequest>,
+    /// What the command built that its next runs reuse ([`Session::job_cache_put`]).
+    cache: Option<Box<dyn Any + Send>>,
 }
 
 /// The run of a job in progress: the answers it may use (and which it used) and the request it
@@ -41,6 +48,7 @@ struct Run {
     answers: Vec<(NetRequest, NetReply)>,
     used: Vec<bool>,
     out: Option<NetRequest>,
+    cache: Option<Box<dyn Any + Send>>,
 }
 
 /// The commands waiting for servers, and the outcomes the UI hasn't taken yet.
@@ -60,8 +68,15 @@ impl Session {
     pub fn start_background(&mut self, id: &str, params: Value) -> Result<Option<Value>> {
         self.cancel_background(id);
         self.background.next += 1;
-        let job =
-            Job { id: self.background.next, command: id.to_string(), params, doc: self.ds().ok().map(|d| d.uid), answers: Vec::new(), out: None };
+        let job = Job {
+            id: self.background.next,
+            command: id.to_string(),
+            params,
+            doc: self.ds().ok().map(|d| d.uid),
+            answers: Vec::new(),
+            out: None,
+            cache: None,
+        };
         self.run_job(job)
     }
 
@@ -90,15 +105,16 @@ impl Session {
             self.active = self.docs.iter().position(|d| d.uid == uid).unwrap_or(self.docs.len());
         }
         let used = vec![false; job.answers.len()];
-        self.background.run = Some(Run { job: job.id, answers: std::mem::take(&mut job.answers), used, out: None });
+        self.background.run = Some(Run { job: job.id, answers: std::mem::take(&mut job.answers), used, out: None, cache: job.cache.take() });
         let result = self.execute(&job.command, &job.params);
         let run = self.background.run.take();
         if let Some(i) = shown.and_then(|uid| self.docs.iter().position(|d| d.uid == uid)) {
             self.active = i;
         }
         match run {
-            Some(Run { answers, out: Some(out), .. }) => {
+            Some(Run { answers, out: Some(out), cache, .. }) => {
                 job.answers = answers;
+                job.cache = cache;
                 job.out = Some(out);
                 self.background.jobs.push(job);
                 Ok(None)
@@ -113,12 +129,33 @@ impl Session {
         let Some(i) = self.background.jobs.iter().position(|j| j.id == job) else { return };
         let mut j = self.background.jobs.remove(i);
         let Some(sent) = j.out.take() else { return };
-        j.answers.push((sent, reply));
+        j.answers.push((sent.without_payload(), reply));
         let command = j.command.clone();
         match self.run_job(j) {
             Ok(None) => {}
             Ok(Some(v)) => self.background.done.push((command, Ok(v))),
             Err(e) => self.background.done.push((command, Err(e))),
+        }
+    }
+
+    /// Take what the running command kept with [`job_cache_put`](Self::job_cache_put) in its
+    /// earlier runs, if it is a `T`.
+    pub(crate) fn job_cache_take<T: Any>(&mut self) -> Option<T> {
+        let kept = self.background.run.as_mut()?.cache.take()?;
+        match kept.downcast::<T>() {
+            Ok(t) => Some(*t),
+            Err(other) => {
+                self.background.run.as_mut()?.cache = Some(other);
+                None
+            }
+        }
+    }
+
+    /// Keep `value` for the running command's next run, when it waits for a server (a command run
+    /// any other way has no next run and keeps nothing).
+    pub(crate) fn job_cache_put<T: Any + Send>(&mut self, value: T) {
+        if let Some(run) = self.background.run.as_mut() {
+            run.cache = Some(Box::new(value));
         }
     }
 

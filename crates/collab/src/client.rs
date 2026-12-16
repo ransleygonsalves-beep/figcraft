@@ -146,10 +146,11 @@ impl Client {
         for c in &mut snapshot {
             if let Change::Put { entry: crate::Entry::Image(key), value } = c
                 && crate::images::goes_apart(key)
-                && let Some(w) = value.0.get("width").cloned()
-                && let Some(h) = value.0.get("height").cloned()
+                && let v = value.value()
+                && let Some(w) = v.get("width")
+                && let Some(h) = v.get("height")
             {
-                *value = crate::Json(serde_json::json!({"width": w, "height": h}));
+                *value = crate::Json::from_value(&serde_json::json!({"width": w, "height": h}));
             }
         }
         Ok(Some(KeptClient {

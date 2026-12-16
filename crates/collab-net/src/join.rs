@@ -112,7 +112,12 @@ pub(crate) fn unresolved(cfg: &GuestConfig, outcome: Outcome) -> Outcome {
 /// The host sent a message over this app's size limit (the file's welcome, usually): final, and
 /// not the host's doing.
 pub(crate) fn too_large(limits: &NetLimits) -> Outcome {
-    Outcome::Failed(TOO_LARGE_TO_JOIN.replace("{mb}", &(limits.max_server_message >> 20).to_string()))
+    too_large_mb(limits.max_server_message)
+}
+
+/// [`too_large`] with the limit that was passed: `max` bytes.
+fn too_large_mb(max: usize) -> Outcome {
+    Outcome::Failed(TOO_LARGE_TO_JOIN.replace("{mb}", &(max >> 20).to_string()))
 }
 
 /// The first message that asks `invite`'s server what `lookup` stands for (answered with
@@ -255,10 +260,10 @@ pub(crate) enum Taken {
 /// session. On the welcome, `welcomed` runs before the UI hears of it: what the sync client sends
 /// in answer must go out on this connection.
 pub(crate) fn take(mut m: ServerMsg, cfg: &GuestConfig, inbox: &Inbox, seen: &mut Seen, resume: &Resuming, welcomed: &dyn Fn()) -> Taken {
-    // A compressed document is read here, within the size the welcome could have had unpacked.
-    match message::unpack(&mut m, cfg.limits.max_server_message) {
+    // A compressed document is read here, within the largest document the app takes.
+    match message::unpack(&mut m, cfg.limits.max_document) {
         Ok(()) => {}
-        Err(figcraft_collab::Error::TooLarge(_)) => return Taken::End(too_large(&cfg.limits)),
+        Err(figcraft_collab::Error::TooLarge(_)) => return Taken::End(too_large_mb(cfg.limits.max_document)),
         Err(e) => return Taken::End(Outcome::Refused(format!("the host sent a document this version can't read ({e})"))),
     }
     match m {

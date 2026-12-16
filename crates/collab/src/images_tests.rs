@@ -103,7 +103,7 @@ fn a_server_answers_from_the_pictures_it_holds_in_parts() {
 fn only_a_content_hash_key_may_be_a_stub() {
     let stub = |key: &str| crate::change::Change::Put {
         entry: crate::Entry::Image(key.into()),
-        value: crate::Json(serde_json::json!({"width": 1, "height": 1})),
+        value: crate::Json::from(serde_json::json!({"width": 1, "height": 1})),
     };
     let mut doc = base();
     assert!(crate::docprops::apply(&mut doc, &stub("svg-image-1")).is_err());

@@ -818,7 +818,8 @@ fn the_host_removes_someone_and_they_cant_come_back() {
     assert_eq!(host.connections(), 0);
 }
 
-/// A welcome larger than the guest takes says the file is too large to join.
+/// A welcome larger than the guest takes says the file is too large to join (the document,
+/// unpacked, past `max_document`; a packed welcome is far smaller than its document).
 #[test]
 fn a_welcome_over_the_size_limit_says_the_file_is_too_large() {
     let mut doc = Document::new("B".repeat(1 << 20));
@@ -839,7 +840,7 @@ fn a_welcome_over_the_size_limit_says_the_file_is_too_large() {
     let invite = Invite::new(host.addr().to_string(), FILE, TOKEN);
 
     let mut guest_cfg = quick(GuestConfig::new(invite, "Ada".into()));
-    guest_cfg.limits = NetLimits { max_server_message: 1 << 20, ..fast_limits() };
+    guest_cfg.limits = NetLimits { max_server_message: 1 << 20, max_document: 1 << 20, ..fast_limits() };
     let mut gp = Probe::new();
     let _g = Guest::start(guest_cfg, gp.inbox.clone()).unwrap();
     let too_large = TOO_LARGE_TO_JOIN.replace("{mb}", "1");

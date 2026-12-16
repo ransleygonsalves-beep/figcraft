@@ -712,22 +712,17 @@ fn reason(e: &Error) -> String {
 
 /// About how many bytes `changes` take in memory: their values' text and a little per change.
 pub fn weight(changes: &[Change]) -> usize {
-    fn json(v: &serde_json::Value) -> usize {
-        match v {
-            serde_json::Value::String(s) => s.len() + 2,
-            serde_json::Value::Array(a) => a.iter().map(json).fold(2, usize::saturating_add),
-            serde_json::Value::Object(o) => o.iter().map(|(k, v)| k.len() + 3 + json(v)).fold(2, usize::saturating_add),
-            _ => 8,
-        }
+    fn json(v: &crate::Json) -> usize {
+        v.as_str().len()
     }
     changes
         .iter()
         .map(|c| match c {
             Change::Create { kind, position, props, .. } => {
-                props.iter().map(|(_, v)| 16 + json(&v.0)).fold(64 + json(&kind.0) + position.len(), usize::saturating_add)
+                props.iter().map(|(_, v)| 16 + json(v)).fold(64 + json(kind) + position.len(), usize::saturating_add)
             }
-            Change::Set { value, .. } | Change::SetDoc { value, .. } => 32 + json(&value.0),
-            Change::Put { value, .. } => 64 + json(&value.0),
+            Change::Set { value, .. } | Change::SetDoc { value, .. } => 32 + json(value),
+            Change::Put { value, .. } => 64 + json(value),
             Change::Delete { .. } => 16,
             Change::Remove { .. } => 64,
         })
