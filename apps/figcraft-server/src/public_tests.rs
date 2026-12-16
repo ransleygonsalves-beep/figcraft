@@ -578,6 +578,18 @@ fn files_above_64_mib_fit_every_limit() {
 }
 
 #[test]
+fn a_file_may_outgrow_one_message_by_its_pictures() {
+    // Pictures travel and are kept apart, so a file may pass 4 GiB while its layers, one message,
+    // stay within what the app opens.
+    let cfg = Config { max_file_mb: Some(16 << 10), ..Config::default() };
+    assert!(cfg.check().is_ok());
+    assert!(cfg.store().max_file_bytes > 4 << 30);
+    assert!(cfg.net().max_client_message <= NetLimits::default().max_document.saturating_add(2 << 20));
+    assert!(cfg.store().min_free_bytes < cfg.store().max_file_bytes, "a compaction rewrites the layers, not the pictures");
+    assert!(Config { max_file_mb: Some(crate::config::MAX_FILE_MB + 1), ..Config::default() }.check().is_err());
+}
+
+#[test]
 fn the_batches_kept_for_reconnecting_apps_follow_max_log_mb() {
     let log = |cfg: Config| cfg.store().core.max_log_bytes;
     assert_eq!(log(Config::default()), 64 << 20, "a private server's log is bounded too");
@@ -601,6 +613,6 @@ fn large_files_warn_the_operator() {
     };
     assert!(!warns(true, 64).contains("max_file_mb"), "{}", warns(true, 64));
     assert!(warns(true, 65).contains("open_publish is on with max_file_mb = 65"), "{}", warns(true, 65));
-    assert!(!warns(false, 1023).contains("max_file_mb"), "{}", warns(false, 1023));
-    assert!(warns(false, 1024).contains("can't be opened"), "{}", warns(false, 1024));
+    // A private server's files always open: their layers stay within what the app takes.
+    assert!(!warns(false, 16 << 10).contains("max_file_mb"), "{}", warns(false, 16 << 10));
 }

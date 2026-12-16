@@ -16,6 +16,11 @@ pub struct NetLimits {
     /// room for any file up to 1023 MiB and well past the servers' defaults, while a hostile server
     /// (any link can name one) can't make the app or a browser tab buffer more than that.
     pub max_server_message: usize,
+    /// Largest document a client unpacks from a compressed welcome: 4 GiB (what this computer's
+    /// address space allows, on the web), room for every server's largest file's layers while a
+    /// hostile server still can't make the app take more. A packed message is itself within
+    /// `max_server_message`.
+    pub max_document: usize,
     /// Messages a client may send per second on average, and in a burst; beyond that it is
     /// disconnected.
     pub rate: f64,
@@ -70,6 +75,7 @@ impl Default for NetLimits {
             max_client_message: figcraft_collab::Limits::default().max_message_bytes,
             max_hello: 64 << 10,
             max_server_message: 1 << 30,
+            max_document: usize::try_from(4u64 << 30).unwrap_or(usize::MAX),
             rate: 100.0,
             burst: 400.0,
             hello_timeout: Duration::from_secs(10),

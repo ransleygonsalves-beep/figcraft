@@ -417,15 +417,19 @@ impl Upload {
 fn read_loop(mut ws: WebSocket<Duplex>, ctx: &ReaderCtx) {
     let mut seen = Seen::default();
     let mut excused = false;
+    // Until the welcome, the server may be reading a large file before it can send it: it gets the
+    // long reply timeout instead of the idle one (as the browser's driver gives it).
+    let (started, mut welcomed) = (std::time::Instant::now(), false);
     let outcome = loop {
         match ws.read().inspect(|_| excused = false) {
             Ok(Message::Binary(b)) => match message::decode::<ServerMsg>(&b, ctx.cfg.limits.max_server_message) {
                 Ok(m) => {
-                    let welcomed = || {
+                    let welcomed_now = || {
                         let _ = ctx.tx.send(Cmd::Welcomed(ctx.epoch));
                     };
-                    match take(m, &ctx.cfg, &ctx.inbox, &mut seen, &ctx.resume, &welcomed) {
-                        Taken::Continue | Taken::Welcomed => {}
+                    match take(m, &ctx.cfg, &ctx.inbox, &mut seen, &ctx.resume, &welcomed_now) {
+                        Taken::Continue => {}
+                        Taken::Welcomed => welcomed = true,
                         Taken::End(o) => break o,
                     }
                 }
@@ -435,11 +439,12 @@ fn read_loop(mut ws: WebSocket<Duplex>, ctx: &ReaderCtx) {
             Ok(Message::Text(_)) => break Outcome::Refused("the host sent a text message".into()),
             Ok(_) => {}
             Err(tungstenite::Error::Capacity(_)) => break too_large(&ctx.cfg.limits),
-            // Quiet while our own upload is under way, or just after it: keep waiting, the read
-            // resumes where it was.
+            // Quiet while our own upload is under way, or just after it, or before the welcome:
+            // keep waiting, the read resumes where it was.
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
-                    && upload_lock(&ctx.upload).excuses(ctx.cfg.limits.idle_timeout, &mut excused) => {}
+                    && (upload_lock(&ctx.upload).excuses(ctx.cfg.limits.idle_timeout, &mut excused)
+                        || !welcomed && started.elapsed() < ctx.cfg.limits.request_reply_timeout) => {}
             Err(e) => break Outcome::Retry(e.to_string()),
         }
     };

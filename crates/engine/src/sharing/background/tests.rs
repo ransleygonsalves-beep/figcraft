@@ -31,6 +31,9 @@ struct Wire {
     /// The account requests the scripted server took, each as its kind and the picture bytes it
     /// carried (a publish: the snapshot's pictures, which must have been taken out).
     taken: Vec<(&'static str, usize)>,
+    /// Parts of pictures whose connection fails, counted from the first part sent (1-based).
+    dropped_parts: Vec<usize>,
+    parts_seen: usize,
 }
 
 struct Link(Arc<Mutex<Wire>>);
@@ -151,7 +154,16 @@ fn answer(s: &mut Session, wire: &Arc<Mutex<Wire>>) -> usize {
             NetRequest::Upload(_) => NetReply::Upload(Err("no".into())),
             NetRequest::Hosting { .. } => NetReply::Hosting(Err("no".into())),
             NetRequest::Share { .. } => NetReply::Share(Err("no".into())),
-            NetRequest::Account { reqs, .. } => NetReply::Account(Ok(account(&mut w, &reqs))),
+            NetRequest::Account { reqs, .. } => {
+                let part = reqs.iter().any(|r| matches!(r, AccountReq::PutPictures { .. }));
+                w.parts_seen += usize::from(part);
+                let seen = w.parts_seen;
+                if part && w.dropped_parts.contains(&seen) {
+                    NetReply::Account(Err("no answer from 127.0.0.1:9: timed out".into()))
+                } else {
+                    NetReply::Account(Ok(account(&mut w, &reqs)))
+                }
+            }
         };
         w.answers.push(Event::Net { job: *job, reply: Box::new(reply) });
     }
@@ -415,6 +427,47 @@ fn a_big_publish_sends_each_part_once_and_keeps_none_of_what_it_sent() {
     let one = photo(0, PICTURE).len();
     assert_eq!(w.taken, [("pictures", one), ("pictures", one), ("pictures", one), ("publish", 0)]);
     assert!(kept.iter().all(|&n| n == 0), "the job kept sent pictures while it waited: {kept:?}");
+}
+
+/// A big file sends dozens of parts over minutes; one connection that fails on the way (seen on a
+/// machine busy writing the pictures) lost the whole save. The part is sent again; a part whose
+/// connection keeps failing still fails the save, with the reason.
+#[test]
+fn a_part_whose_connection_failed_is_sent_again() {
+    for (dropped, saved) in [(vec![2], true), (vec![2, 3, 4], false)] {
+        let (mut s, wire) = session(true);
+        wire.lock().unwrap().dropped_parts = dropped.clone();
+        s.prefs.accounts.push(crate::sharing::accounts::SignedIn {
+            server: SERVER.into(),
+            token: "t".into(),
+            id: 1,
+            email: "a@example.com".into(),
+            name: "A".into(),
+            admin: false,
+        });
+        for k in 0..3 {
+            let doc = std::sync::Arc::make_mut(&mut s.ds_mut().unwrap().doc);
+            figcraft_format::add_image(doc, photo(k, 9 << 20)).unwrap();
+        }
+        assert!(s.start_background("account.publish", json!({"server": SERVER})).unwrap().is_none());
+        let mut done = None;
+        for _ in 0..20 {
+            done = s.take_background_done();
+            if done.is_some() || answer(&mut s, &wire) == 0 {
+                break;
+            }
+        }
+        let w = wire.lock().unwrap();
+        let parts = w.taken.iter().filter(|(k, _)| *k == "pictures").count();
+        if saved {
+            assert_eq!(parts, 3, "every part reached the server once: {:?}", w.taken);
+            assert_eq!(w.taken.last().map(|(k, _)| *k), Some("publish"));
+        } else {
+            assert!(!w.taken.iter().any(|(k, _)| *k == "publish"), "a part that never arrived: no file ({:?})", w.taken);
+            let failed = done.or_else(|| s.take_background_done());
+            assert!(format!("{failed:?}").contains("no answer"), "the save fails with the reason: {failed:?}");
+        }
+    }
 }
 
 fn payload(req: &NetRequest) -> usize {

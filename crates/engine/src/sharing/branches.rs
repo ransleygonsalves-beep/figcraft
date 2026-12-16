@@ -588,7 +588,8 @@ fn entry_label(plan: &Plan, entry: &Entry, value: Option<&Value>) -> Option<(&'s
         Entry::DevSnapshot(_) | Entry::Image(_) | Entry::Ballot(_) => return None,
     };
     let base = plan.base().value(&Target::Entry(entry.clone())).ok().flatten();
-    let named = value.or(base.as_ref().map(|j| &j.0)).and_then(|v| v.get("name").or_else(|| v.get("text"))).and_then(Value::as_str);
+    let base = base.map(|j| j.value());
+    let named = value.or(base.as_ref()).and_then(|v| v.get("name").or_else(|| v.get("text"))).and_then(Value::as_str);
     Some((kind, figcraft_format::clip(named.unwrap_or_default(), 60)))
 }
 
@@ -604,7 +605,7 @@ fn entry_change(plan: &Plan, c: &Change) -> ChangeKind {
 fn doc_change(plan: &Plan, c: &Change) -> Option<DocChange> {
     let what = match c {
         Change::SetDoc { prop, .. } => capitalized(&words(prop)),
-        Change::Put { entry, value } => entry_label(plan, entry, Some(&value.0)).map(|(k, n)| format!("{} “{n}”", capitalized(k)))?,
+        Change::Put { entry, value } => entry_label(plan, entry, Some(&value.value())).map(|(k, n)| format!("{} “{n}”", capitalized(k)))?,
         Change::Remove { entry } => entry_label(plan, entry, None).map(|(k, n)| format!("{} “{n}”", capitalized(k)))?,
         _ => return None,
     };
@@ -655,7 +656,7 @@ fn conflict_row(plan: &Plan, c: &Conflict, base: &Document, head: &Document, mai
         Key::Entry(entry) => {
             let changes = c.branch.iter().filter_map(|i| plan.branch.get(*i)).chain(c.main.iter().filter_map(|i| plan.main.get(*i)));
             let value = changes.into_iter().find_map(|ch| match ch {
-                Change::Put { value, .. } => Some(value.0.clone()),
+                Change::Put { value, .. } => Some(value.value()),
                 _ => None,
             });
             let (kind, name) = entry_label(plan, entry, value.as_ref()).unwrap_or(("entry", String::new()));

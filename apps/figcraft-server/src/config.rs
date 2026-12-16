@@ -11,6 +11,14 @@ use crate::abuse::AbuseConfig;
 use crate::directory::DirectoryConfig;
 use crate::store::{HostingConfig, StoreConfig};
 
+/// The most `max_file_mb` may be (64 GiB): a file's pictures are kept apart and sent in parts, so
+/// only its layers ([`MAX_LAYERS_MB`]) travel or stay in memory whole.
+pub const MAX_FILE_MB: u64 = 64 << 10;
+
+/// The most MiB a file's layers take in one message and in memory: within the 4 GiB the app takes
+/// ([`NetLimits::max_document`]), with room for the message around them.
+pub const MAX_LAYERS_MB: u64 = 4095;
+
 /// The port the server listens on unless told otherwise (the app's sessions try it first too).
 pub const DEFAULT_PORT: u16 = figcraft_collab_net::DEFAULT_PORT;
 
@@ -152,14 +160,6 @@ impl Config {
     /// abuse contact, or one whose clients would all count as its proxy).
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let client_max = NetLimits::default().max_server_message >> 20;
-        if usize::try_from(self.file_mb()).is_ok_and(|mb| mb >= client_max) {
-            out.push(format!(
-                "max_file_mb is {}: the app opens files of up to {} MiB, so a file that large can't be opened",
-                self.file_mb(),
-                client_max - 1
-            ));
-        }
         if self.people() < self.max_people {
             out.push(format!(
                 "max_people is {}: the app keeps track of at most {} people in a file, so {} are let in",
@@ -270,7 +270,10 @@ impl Config {
                 return Err(format!("`{name}` must be at least 1"));
             }
         }
-        if self.file_mb() > 4096 || self.compact_mb > 4096 || self.max_log_mb > 4096 {
+        if self.file_mb() > MAX_FILE_MB {
+            return Err(format!("`max_file_mb` is at most {MAX_FILE_MB}"));
+        }
+        if self.compact_mb > 4096 || self.max_log_mb > 4096 {
             return Err("sizes are in MiB and at most 4096".into());
         }
         // A bundle travels in one message (at most 64 MiB) next to its entry.
@@ -319,17 +322,24 @@ impl Config {
                 max_plugin_bytes: mib(self.max_plugin_mb),
                 max_total_bytes: mib(self.max_plugins_mb),
             },
-            // At least 1 GiB, and room for two of the largest files (a compaction writes one beside
-            // the old one).
-            min_free_bytes: mib(self.file_mb().saturating_mul(2)).max(1 << 30),
+            // At least 1 GiB, and room for two of the largest snapshots (a compaction writes one
+            // beside the old one; pictures are kept apart and aren't rewritten).
+            min_free_bytes: mib(self.layers_mb().saturating_mul(2)).max(1 << 30),
         }
     }
 
-    /// Largest message a client may send: a whole file (or plugin bundle) and a margin. Open to the
-    /// public this is also the cap (strangers' files stay small); a private server never goes below
-    /// the core's 64 MiB, and a `max_file_mb` above it raises the cap with it.
+    /// Largest message a client may send: a whole file's layers (or plugin bundle) and a margin.
+    /// Open to the public this is also the cap (strangers' files stay small); a private server
+    /// never goes below the core's 64 MiB, and a `max_file_mb` above it raises the cap with it.
     fn open_message(&self) -> usize {
-        usize::try_from(self.file_mb().max(self.max_plugin_mb).saturating_add(1).saturating_mul(1 << 20)).unwrap_or(usize::MAX)
+        usize::try_from(self.layers_mb().max(self.max_plugin_mb).saturating_add(1).saturating_mul(1 << 20)).unwrap_or(usize::MAX)
+    }
+
+    /// The most MiB a file's layers (its snapshot, one message) take: `max_file_mb`, at most
+    /// [`MAX_LAYERS_MB`]. Its pictures, which count against `max_file_mb` too, travel and are kept
+    /// apart, so a file may be larger than this.
+    fn layers_mb(&self) -> u64 {
+        self.file_mb().min(MAX_LAYERS_MB)
     }
 
     /// The collaboration core's part: the batches kept for reconnecting clients (in memory, and

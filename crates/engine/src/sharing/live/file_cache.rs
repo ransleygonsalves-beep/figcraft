@@ -14,8 +14,9 @@ use figcraft_collab::message;
 
 use crate::automation::file_access::{self as fa, app_owned};
 
-/// The largest copy read back (a file at the server's size limit, without its pictures).
-const MAX_BYTES: u64 = 1 << 30;
+/// The largest copy read back: a file's layers (without its pictures) as large as the app takes
+/// from a server (`NetLimits::max_document`, 4 GiB).
+const MAX_BYTES: u64 = 4 << 30;
 
 /// Where the copy of `file` on `server` is kept in `dir`.
 fn path(dir: &Path, server: &str, file: &str) -> PathBuf {

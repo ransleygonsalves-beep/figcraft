@@ -215,7 +215,7 @@ fn keys_respace_before_they_grow_long() {
 #[test]
 fn invalid_changes_are_refused_and_lenient_mode_skips_them() {
     let (a, page, frame, kids) = setup();
-    let set = |id: NodeId, prop: Prop, v: serde_json::Value| Change::Set { id, prop, value: Json(v) };
+    let set = |id: NodeId, prop: Prop, v: serde_json::Value| Change::Set { id, prop, value: Json::from(v) };
     let frame_kind = || Json::of(&NodeKind::Frame).unwrap();
     let bad: Vec<(Change, &str)> = vec![
         (set(NodeId(999), Prop::Name, "x".into()), "unknown node"),

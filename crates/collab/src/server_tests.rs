@@ -145,7 +145,7 @@ fn invalid_batches_are_rejected_whole() {
         position: "a5".into(),
         props: vec![],
     };
-    let set = |id: NodeId, prop: Prop, v: serde_json::Value| Change::Set { id, prop, value: Json(v) };
+    let set = |id: NodeId, prop: Prop, v: serde_json::Value| Change::Set { id, prop, value: Json::from(v) };
     // Someone else's id space, or the old ids of the file.
     rejected(&mut s, a.id(), vec![create(((me + 1) << 32) | 1, frame)]);
     rejected(&mut s, a.id(), vec![create(77, frame)]);
@@ -251,9 +251,9 @@ fn a_refused_deep_delete_restores_each_node_once_in_linear_time() {
     // Every node of the chain deleted, plus a rename of a node nobody has: refused whole.
     let missing = NodeId(u64::MAX >> 1);
     let mut changes: Vec<Change> = chain.iter().map(|&id| Change::Delete { id }).collect();
-    changes.push(Change::Set { id: missing, prop: Prop::Name, value: Json("x".into()) });
+    changes.push(Change::Set { id: missing, prop: Prop::Name, value: Json::from(serde_json::Value::from("x")) });
     // As many comment threads put, each twice: they go back to not existing, once each.
-    let put = |c: u64| Change::Put { entry: Entry::Comment(c), value: Json(serde_json::json!({})) };
+    let put = |c: u64| Change::Put { entry: Entry::Comment(c), value: Json::from(serde_json::json!({})) };
     changes.extend((1..=DEPTH as u64).chain(1..=DEPTH as u64).map(put));
     let started = std::time::Instant::now();
     let (_, fixes) = rejected(&mut s, a.id(), changes);
@@ -336,7 +336,7 @@ fn junk_batches_never_panic_and_never_corrupt_the_document() {
             1 => NodeId(rng.below(10) as u64),
             _ => rng.pick(&ids).copied().unwrap_or(NodeId(1)),
         };
-        let v = |rng: &mut Rng| Json(rng.pick(&values).cloned().unwrap_or_default());
+        let v = |rng: &mut Rng| Json::from(rng.pick(&values).cloned().unwrap_or_default());
         let n = 1 + rng.below(4);
         let mut changes = Vec::new();
         for _ in 0..n {
@@ -350,7 +350,7 @@ fn junk_batches_never_panic_and_never_corrupt_the_document() {
                 3 => Change::Set {
                     id: target,
                     prop: if rng.chance(0.5) { Prop::Parent } else { Prop::Position },
-                    value: Json(serde_json::json!(id(&mut rng).0)),
+                    value: Json::from(serde_json::json!(id(&mut rng).0)),
                 },
                 4 => Change::Delete { id: target },
                 5 => Change::SetDoc {

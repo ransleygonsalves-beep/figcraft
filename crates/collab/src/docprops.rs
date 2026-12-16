@@ -326,13 +326,32 @@ pub(crate) fn image_within(key: &str, value: &Json, max_bytes: u64) -> Result<Im
         return Err(Error::Invalid(format!("image: base64 text longer than {max_encoded} bytes for {max_bytes} of bytes")));
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| Error::Invalid(format!("image: {e}")))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(Error::Invalid(format!("image: {} bytes pass the {max_bytes} an image may be", bytes.len())));
+    let img = ImageData { bytes: Arc::new(bytes), width: v.width, height: v.height };
+    check_bytes(key, &img, max_bytes)?;
+    Ok(img)
+}
+
+/// The checks [`image_within`] makes of a picture with its bytes, for one already decoded (a
+/// document's own): a key that can name an image, sides within [`MAX_IMAGE_SIDE`], bytes within
+/// `max_bytes`, and a content-hash key that is the sha256 of the bytes.
+pub(crate) fn check_image(key: &str, img: &ImageData, max_bytes: u64) -> Result<(), Error> {
+    if !ImageData::is_valid_key(key) {
+        return Err(Error::Invalid(format!("image: {key:?} can't name an image (1–128 letters, digits, - or _)")));
     }
-    if ImageData::claims_content_hash(key) && key != sha256_hex(&bytes) {
+    if img.width > MAX_IMAGE_SIDE || img.height > MAX_IMAGE_SIDE {
+        return Err(Error::Invalid(format!("image: {}×{} passes the {} a side may be", img.width, img.height, MAX_IMAGE_SIDE)));
+    }
+    check_bytes(key, img, max_bytes)
+}
+
+fn check_bytes(key: &str, img: &ImageData, max_bytes: u64) -> Result<(), Error> {
+    if u64::try_from(img.bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(Error::Invalid(format!("image: {} bytes pass the {max_bytes} an image may be", img.bytes.len())));
+    }
+    if ImageData::claims_content_hash(key) && key != sha256_hex(&img.bytes) {
         return Err(Error::Invalid(format!("image: the bytes aren't what their key {key} hashes to")));
     }
-    Ok(ImageData { bytes: Arc::new(bytes), width: v.width, height: v.height })
+    Ok(())
 }
 
 macro_rules! doc_scalars {

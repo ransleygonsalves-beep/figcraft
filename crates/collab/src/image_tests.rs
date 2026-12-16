@@ -25,7 +25,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 pub(crate) fn put(key: &str, width: u32, height: u32, bytes: &[u8]) -> Change {
     Change::Put {
         entry: Entry::Image(key.into()),
-        value: Json(json!({
+        value: Json::from(json!({
             "width": width,
             "height": height,
             "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -96,11 +96,11 @@ fn absurd_dimensions_are_refused() {
 fn oversized_image_bytes_are_refused() {
     let value = |bytes: &[u8]| json!({"width": 1, "height": 1, "bytes": base64::engine::general_purpose::STANDARD.encode(bytes)});
     let at = vec![0u8; 1024];
-    image_within(&sha256_hex(&at), &Json(value(&at)), 1024).expect("exactly the cap applies");
+    image_within(&sha256_hex(&at), &Json::from(value(&at)), 1024).expect("exactly the cap applies");
     let past = vec![0u8; 1025];
-    assert!(image_within(&sha256_hex(&past), &Json(value(&past)), 1024).is_err(), "one byte past the cap");
+    assert!(image_within(&sha256_hex(&past), &Json::from(value(&past)), 1024).is_err(), "one byte past the cap");
     let long_text = json!({"width": 1, "height": 1, "bytes": "A".repeat(4096)});
-    let e = image_within("img1", &Json(long_text), 1024).err().map(|e| e.to_string()).unwrap_or_default();
+    let e = image_within("img1", &Json::from(long_text), 1024).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(e.contains("base64 text longer"), "refused before decoding: {e:?}");
 }
 
@@ -253,6 +253,6 @@ fn a_snapshot_with_a_broken_layer_change_still_fails_to_open() {
     let mut snapshot = crate::Replica::new(crate::sim_tests::base()).snapshot().unwrap();
     // A property of a layer that isn't there: an error when applied (unlike deleting it).
     let missing = figcraft_doc::NodeId(u64::MAX);
-    snapshot.push(Change::Set { id: missing, prop: crate::change::Prop::Name, value: Json(json!("x")) });
+    snapshot.push(Change::Set { id: missing, prop: crate::change::Prop::Name, value: Json::from(json!("x")) });
     assert!(crate::Replica::from_snapshot(snapshot.clone()).is_err());
 }

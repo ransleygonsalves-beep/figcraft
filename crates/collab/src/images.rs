@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use figcraft_doc::ImageData;
+use figcraft_doc::{Document, ImageData};
 
 use crate::Error;
 use crate::change::{Change, Entry};
@@ -33,6 +33,24 @@ pub fn take_out(changes: &mut [Change], keep: &mut dyn FnMut(&str, &ImageData) -
         }
         keep(key, &img).map_err(|e| Error::Invalid(format!("image: {key}: {e}")))?;
         *value = docprops::image_json(&ImageData::stub(img.width, img.height))?;
+        taken += 1;
+    }
+    Ok(taken)
+}
+
+/// [`take_out`] for a document before it becomes changes: every picture that can go apart is
+/// given to `keep` (`key`, the checked picture, whose bytes stay shared with `doc`'s) and left as
+/// a stub, so the snapshot made of `doc` next never carries the bytes, even as base64 text. An
+/// image that isn't valid, or that `keep` refuses, is an error. The number taken out.
+pub fn take_out_of_document(doc: &mut Document, keep: &mut dyn FnMut(&str, &ImageData) -> Result<(), String>) -> Result<usize, Error> {
+    let mut taken = 0;
+    for (key, img) in &mut doc.images {
+        if !ImageData::claims_content_hash(key) || img.is_stub() {
+            continue;
+        }
+        docprops::check_image(key, img, ImageData::MAX_BYTES)?;
+        keep(key, img).map_err(|e| Error::Invalid(format!("image: {key}: {e}")))?;
+        *img = ImageData::stub(img.width, img.height);
         taken += 1;
     }
     Ok(taken)
