@@ -157,3 +157,29 @@ fn closing_the_last_file_drops_its_kept_images() {
     h.frame();
     assert!(h.app.canvas.kept.is_empty(), "no closed file's image stays behind Home");
 }
+
+/// Each file counts its own edits: back on a file with fewer than the one left, its canvas still
+/// follows every edit (it stayed on the image brought back, the coarse one around it showing the
+/// edits past its edge).
+#[test]
+fn edits_show_after_switching_back_from_a_file_with_more_edits() {
+    let mut h = Harness::new(&["Few", "Many"]);
+    for x in 0..30 {
+        h.app.run("shape.rectangle", json!({"x": x, "y": 300, "width": 20, "height": 20}));
+    }
+    h.switch("Few");
+    h.settle();
+    h.switch("Many");
+    h.settle();
+    let many = h.app.session.ds().unwrap().revision;
+    h.switch("Few");
+    h.settle();
+    h.app.run("shape.ellipse", json!({"x": 40, "y": 40, "width": 60, "height": 60}));
+    let edited = h.app.session.ds().unwrap().revision;
+    assert!(edited < many, "the file left has more edits");
+    for _ in 0..20 {
+        h.frame();
+        wait_for_render(&h.app);
+    }
+    assert_eq!(h.app.canvas.tex_revision, Some(edited), "the edit is on screen");
+}
