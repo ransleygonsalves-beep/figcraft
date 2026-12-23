@@ -30,6 +30,10 @@ const MAX_LINE: usize = 32 * 1024 * 1024;
 /// The `instructions` string sent on initialize.
 pub const INSTRUCTIONS: &str = "FigCraft is an interface design tool: pages hold frames, \
 groups, shapes, text, components and instances, with auto layout, styles, variables and prototyping. \
+UPDATE THE EXISTING DESIGN IN PLACE: open the file the user means and change its own layers, then save it to the same \
+path (a file on the team's server saves itself: don't publish it again). Make a new file, or a copy of a file, page or \
+frame (\"v2\", \"new\", \"final\"), only when the user asks for a version, a copy or alternatives; undo takes a \
+change back. If a change can't be undone and would lose the user's work, ask first instead of making a copy. \
 Coordinates are page units (1 unit = 1 px at 100% zoom), x right and y DOWN. create_node and set_properties \
 take x/y RELATIVE TO THE PARENT (the page when there is no parent, so page coordinates); inspect_document \
 reports both x/y relative to the parent frame (groups don't count) and absoluteBounds in page coordinates. Children of an auto-layout frame are \
