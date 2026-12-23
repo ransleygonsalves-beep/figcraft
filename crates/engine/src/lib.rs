@@ -502,6 +502,8 @@ mod paint_tests;
 #[cfg(test)]
 mod panels_behaviour_tests;
 #[cfg(test)]
+mod paste_in_frame_tests;
+#[cfg(test)]
 mod paste_missing_image_tests;
 #[cfg(test)]
 mod paste_sibling_tests;
