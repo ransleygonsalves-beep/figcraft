@@ -303,20 +303,48 @@ pub(super) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(x), Some(y)) => Some((x, y)),
         _ => {
             let b = s.clipboard.bounds;
+            let v = &s.ds()?.view;
+            let (ox, oy) = v.origin();
+            let vr = figcraft_geom::Rect::new(ox, oy, ox + v.vw / v.zoom.max(1e-9), oy + v.vh / v.zoom.max(1e-9));
             match (target, b) {
-                (Some(t), Some(b)) => {
-                    let tb = doc.world_bounds(t);
-                    match tb {
-                        Some(tb) if tb.contains(b.origin()) && tb.contains(figcraft_geom::Point::new(b.x1, b.y1)) => None,
-                        Some(tb) => Some((tb.center().x - b.width() / 2.0, tb.center().y - b.height() / 2.0)),
-                        None => None,
+                (Some(t), Some(b)) => match doc.world_bounds(t) {
+                    Some(tb) => {
+                        let seen = tb.intersect(vr);
+                        // Kept only where it shows when any of the frame does: a tall frame scrolled
+                        // to its end hides its top (#3035).
+                        // Overlap along one axis; a straight line's zero length counts on the edges.
+                        let meets = |a0: f64, a1: f64, b0: f64, b1: f64| if a1 > a0 { a0 < b1 && b0 < a1 } else { b0 <= a0 && a0 <= b1 };
+                        let fits = |(x, y): (f64, f64)| {
+                            let r = figcraft_geom::Rect::new(x, y, x + b.width(), y + b.height());
+                            tb.contains(r.origin())
+                                && tb.contains(figcraft_geom::Point::new(r.x1, r.y1))
+                                && (seen.is_zero_area() || (meets(r.x0, r.x1, vr.x0, vr.x1) && meets(r.y0, r.y1, vr.y0, vr.y1)))
+                        };
+                        // Copied from inside a frame: the same place in this one, when it fits (#2967).
+                        let same_place =
+                            copied_frame_origin(&s.clipboard).map(|(fx, fy)| (tb.x0 + b.x0 - fx, tb.y0 + b.y0 - fy)).filter(|at| fits(*at));
+                        match same_place {
+                            Some(at) => Some(at),
+                            None if fits((b.x0, b.y0)) => None,
+                            // The middle of the frame's part in view, kept inside the frame: a tall
+                            // frame's centre can be far off screen (#3035). A turned frame's bounds
+                            // reach past its shape, so it keeps its centre.
+                            None => {
+                                let turned = !crate::guides::axis_aligned(doc.world_transform(t));
+                                let c = if seen.is_zero_area() || turned { tb.center() } else { seen.center() };
+                                // Centred, then moved inside the frame when it fits there, else centred on the frame.
+                                let place = |c: f64, len: f64, lo: f64, hi: f64| {
+                                    let at = c - len / 2.0;
+                                    if len <= hi - lo { at.clamp(lo, hi - len) } else { (lo + hi - len) / 2.0 }
+                                };
+                                Some((place(c.x, b.width(), tb.x0, tb.x1), place(c.y, b.height(), tb.y0, tb.y1)))
+                            }
+                        }
                     }
-                }
+                    None => None,
+                },
                 (None, Some(b)) => {
                     // Off-screen originals paste at the viewport centre.
-                    let v = &s.ds()?.view;
-                    let (ox, oy) = v.origin();
-                    let vr = figcraft_geom::Rect::new(ox, oy, ox + v.vw / v.zoom.max(1e-9), oy + v.vh / v.zoom.max(1e-9));
                     if vr.intersect(b).is_zero_area() { Some((v.cx - b.width() / 2.0, v.cy - b.height() / 2.0)) } else { None }
                 }
                 _ => None,
@@ -330,6 +358,21 @@ pub(super) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.set_selection(ids.clone());
     Ok(json!({"ids": ids}))
+}
+
+/// The page-space top-left of the frame the copied layers sat in when copied (in a group in it, too),
+/// when they all sat in the same one.
+fn copied_frame_origin(clip: &crate::Clipboard) -> Option<(f64, f64)> {
+    let src = clip.source.as_ref()?;
+    let frame_of = |root: NodeId| {
+        std::iter::successors(src.node(root)?.parent, |p| src.node(*p)?.parent).find(|p| src.node(*p).is_some_and(|n| n.kind.is_frame_like()))
+    };
+    let mut frames = clip.nodes.iter().map(|(root, _)| frame_of(*root));
+    let first = frames.next()??;
+    if !frames.all(|f| f == Some(first)) {
+        return None;
+    }
+    src.world_bounds(first).map(|b| (b.x0, b.y0))
 }
 
 /// The one selected layer a plain paste goes next to: not a page-level layer, not inside an instance

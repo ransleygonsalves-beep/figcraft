@@ -187,6 +187,9 @@ struct Kept {
     view: figcraft_render::View,
     of: (u64, NodeId),
     seq: u64,
+    /// The revision it shows. Each file counts its own, so it goes with the image: against another
+    /// file's higher one every new render of this file would look out of date.
+    revision: Option<u64>,
 }
 
 impl CanvasState {
@@ -198,12 +201,14 @@ impl CanvasState {
         if shown.is_some() && self.tex_of != shown {
             let back = self.kept.iter().position(|k| Some(k.of) == shown).map(|i| self.kept.remove(i));
             let (texture, view, of) = (self.texture.take(), self.tex_view.take(), self.tex_of.take());
+            let revision = self.tex_revision.take();
             if let (Some(texture), Some(view), Some(of), false) = (texture, view, of, self.tex_coarse) {
-                self.kept.insert(0, Kept { texture, view, of, seq: self.tex_seq });
+                self.kept.insert(0, Kept { texture, view, of, seq: self.tex_seq, revision });
             }
             self.tex_coarse = false;
             if let Some(k) = back {
                 (self.texture, self.tex_view, self.tex_of, self.tex_seq) = (Some(k.texture), Some(k.view), Some(k.of), k.seq);
+                self.tex_revision = k.revision;
             }
         }
         self.drop_closed(open);
